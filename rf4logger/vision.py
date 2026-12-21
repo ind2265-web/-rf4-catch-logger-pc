@@ -289,10 +289,21 @@ def region_has_visual_text(img: Image.Image, sig_w: int = 56) -> bool:
 
 HUD_WHITE_LUMA = 210   # HUD 좌표 흰 글씨 최소 밝기 (0~255)
 HUD_WHITE_SAT = 45     # HUD 좌표 흰 글씨 최대 채도 (max-min)
+# v1.4.4 🌙 밤 · 빗금 나침반 HUD 적응형 이진화
+# 밤(노르웨이해 00:39)에는 좌표 글씨 최고 밝기가 194 로 HUD_WHITE_LUMA(210) 에 못 미쳐
+# 1차 마스크가 통째로 빈 이미지가 되고, 스트레치 폴백에서는 나침반의 파란 빗금 물결
+# 줄무늬가 글씨(3·1)에 붙어 Windows OCR 이 앞자리를 흘린다(313:174 → 313:74 / 13:74).
+# 그래서 1차 마스크에 검은 픽셀이 거의 없으면(< 15) 크롭의 ‘무채색 픽셀 최고 밝기’를
+# 기준으로 임계값을 낮춰(peak × 0.78, 최소 130) 같은 방식으로 다시 이진화한다.
+HUD_ADAPT_MIN_INK = 15         # 1차 마스크 검은 픽셀이 이보다 적으면 적응형 시도
+HUD_ADAPT_RATIO = 0.78         # 적응형 임계값 = max(130, 무채색 최고 밝기 × 0.78)
+HUD_ADAPT_MIN_LUMA = 130
+HUD_ADAPT_SAT = 42             # 파란 빗금 물결(채도 ~40-55)은 제외하고 글씨만 남긴다
+HUD_ADAPT_MAX_INK_FRAC = 0.08  # 적응형 마스크가 영역의 8% 를 넘으면 글씨가 아닌 배경(양피지)으로 보고 버림
 
 
 def hud_ocr_image(img: Image.Image, target_h: int = 200) -> Image.Image:
-    """HUD 좌표 영역 → ‘순수 밝은 무채색 흰 글씨’ 이진화 OCR 이미지 (v1.2.1, 1차 패스).
+    """HUD 좌표 영역 → ‘순수 밝은 무채색 흰 글씨’ 이진화 OCR 이미지 (v1.2.1 1차 패스 · v1.4.4 밤 HUD 적응형).
 
     RF4 HUD 좌표는 반투명 상자 없이 물결·나무·나침반 양피지(밝은 ~170-190) 위에
     흰 글씨로 떠 있다. 밝은 배경이 뒤에 깔리면 밝기 스트레치만으로는 글씨가 배경에
@@ -300,18 +311,34 @@ def hud_ocr_image(img: Image.Image, target_h: int = 200) -> Image.Image:
     (luma >= 210, sat <= 45)만 검은 글씨로 남기고 나머지(양피지·집·깃발·그림자)는
     모두 순백으로 지운다. 사방에 32px 여백을 둬 Windows.Media.Ocr 이 오른쪽 끝
     자리 수(예: 114:114 의 마지막 4)를 흘리지 않게 한다.
-    (밝은 글씨가 아니거나 아무것도 못 읽으면 hud_stretch_ocr_image() 폴백)
+
+    v1.4.4: 위 1차 마스크에 검은 픽셀이 15개 미만이면(밤 · 빗금 나침반처럼 글씨가
+    흰색이 아니라 회백색으로 어둡게 보이는 HUD) 크롭 원본의 무채색 최고 밝기를 재서
+    임계값을 `max(130, peak × 0.78)`, 채도 `<= 42` 로 낮춰 다시 이진화한다. 이러면
+    노르웨이해 밤 `313:174` 가 나침반 빗금 물결 없이 순수 검은 숫자만으로 뽑힌다.
+    적응형 마스크가 영역의 8% 를 넘게 덮으면(글씨가 아니라 양피지만 밝은 경우) 쓰지
+    않는다. 밝은 글씨가 아니거나 아무것도 못 읽으면 hud_stretch_ocr_image() 폴백.
     """
     w, h = img.size
     if w < 2 or h < 2:
         return img
+    rgb0 = img.convert("RGB")
+    # 적응형 임계값 기준 — 확대 전 원본 크롭에서 ‘무채색(sat <= 45) 픽셀의 최고 밝기’.
+    # (LANCZOS 확대는 밝은 가장자리에 overshoot 을 만들어 실제(194)보다 밝게(211) 보인다)
+    g0 = rgb0.convert("L")
+    r0, g0c, b0 = rgb0.split()
+    mx0 = ImageChops.lighter(ImageChops.lighter(r0, g0c), b0)
+    mn0 = ImageChops.darker(ImageChops.darker(r0, g0c), b0)
+    sat0 = ImageChops.subtract(mx0, mn0)
+    neu0 = sat0.point(lambda v: 255 if v <= HUD_WHITE_SAT else 0)
+    peak_neutral = ImageChops.multiply(g0, neu0).getextrema()[1]
     scale = target_h / float(h)
     scale = min(5.0, max(2.0, scale))
     nw, nh = max(16, round(w * scale)), max(12, round(h * scale))
     if nw > 1500:
         f = 1500.0 / nw
         nw, nh = 1500, max(12, round(nh * f))
-    rgb = img.convert("RGB").resize((nw, nh), Image.LANCZOS)
+    rgb = rgb0.resize((nw, nh), Image.LANCZOS)
     gray = rgb.convert("L")
     r, g, b = rgb.split()
     mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
@@ -320,6 +347,15 @@ def hud_ocr_image(img: Image.Image, target_h: int = 200) -> Image.Image:
     m_bright = gray.point(lambda v: 255 if v >= HUD_WHITE_LUMA else 0)
     m_neutral = sat.point(lambda v: 255 if v <= HUD_WHITE_SAT else 0)
     text_m = ImageChops.darker(m_bright, m_neutral)
+    if text_m.histogram()[255] < HUD_ADAPT_MIN_INK:
+        # 1차 마스크가 비었다 → 밤/어두운 HUD 로 보고 무채색 최고 밝기 기준으로 낮춰 재시도
+        thr = max(HUD_ADAPT_MIN_LUMA, int(peak_neutral * HUD_ADAPT_RATIO))
+        m_b2 = gray.point(lambda v: 255 if v >= thr else 0)
+        m_n2 = sat.point(lambda v: 255 if v <= HUD_ADAPT_SAT else 0)
+        alt_m = ImageChops.darker(m_b2, m_n2)
+        alt_ink = alt_m.histogram()[255]
+        if alt_ink >= HUD_ADAPT_MIN_INK and alt_ink <= nw * nh * HUD_ADAPT_MAX_INK_FRAC:
+            text_m = alt_m
     bw = text_m.point(lambda v: 0 if v > 0 else 255)   # 글씨=검정, 바탕=흰색
     # 1픽셀짜리 밝은 반짝임(양피지·물결) 잡티를 지워 글씨만 깔끔하게 남긴다.
     bw = bw.filter(ImageFilter.MedianFilter(3))
