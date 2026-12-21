@@ -117,7 +117,11 @@ MAX_BODY = 40 * 1024 * 1024
 # v1.0.0 🪟 브라우저 탭을 닫으면 .exe 스스로 종료 (5초 유예)
 # ---------------------------------------------------------------------------
 AUTO_EXIT_BYE_GRACE = 5.0      # ui-bye 수신 후 이 시간 안에 ui-ping 이 없으면 종료 (F5 새로고침은 ~1초 안에 다시 붙으므로 살아남는다)
-AUTO_EXIT_PING_TIMEOUT = 15.0  # ui-ping 이 이 시간 동안 없으면 종료 (브라우저가 그냥 죽은 경우)
+# v1.4.3 🛠 ui-ping 끊김 타임아웃으로는 종료하지 않는다 — 브라우저 탭이 최소화되거나 게임 뒤로 가면
+# Chromium 이 백그라운드 탭의 setInterval 을 쓰로틀해 생명신호가 15초 넘게 끊길 수 있어, 장시간 대기 중
+# .exe 가 스스로 꺼지던 문제(127.0.0.1:47821 ERR_CONNECTION_REFUSED)를 고쳤다. 이제 .exe 는 탭을 실제로
+# 닫았을 때(ui-bye → 5초 유예)만 종료된다. 단위 테스트는 ping_timeout 을 직접 넘겨 타임아웃을 검사한다.
+AUTO_EXIT_PING_TIMEOUT = None
 
 
 def auto_exit_enabled() -> bool:
@@ -133,10 +137,15 @@ def auto_exit_enabled() -> bool:
 class UiPresence:
     """브라우저 탭 생존 신호(ui-ping / ui-bye) 추적 — 탭을 닫으면 .exe 가 스스로 종료되게 한다."""
 
-    def __init__(self, bye_grace: float = AUTO_EXIT_BYE_GRACE, ping_timeout: float = AUTO_EXIT_PING_TIMEOUT,
+    def __init__(self, bye_grace: float = AUTO_EXIT_BYE_GRACE, ping_timeout: float | None = AUTO_EXIT_PING_TIMEOUT,
                  clock=time.monotonic):
         self.bye_grace = float(bye_grace)
-        self.ping_timeout = float(ping_timeout)
+        # ping_timeout 이 None 이거나 0 이하이면 ping 끊김으로는 종료하지 않는다 (기본 비활성)
+        try:
+            pt = float(ping_timeout) if ping_timeout is not None else 0.0
+        except (TypeError, ValueError):
+            pt = 0.0
+        self.ping_timeout = pt if pt > 0 else None
         self._clock = clock
         self._lock = threading.Lock()
         self.seen = False
@@ -163,7 +172,7 @@ class UiPresence:
             now = self._clock() if now is None else now
             if self.bye_at is not None and (now - self.bye_at) >= self.bye_grace:
                 return "bye"
-            if self.last_ping is not None and (now - self.last_ping) >= self.ping_timeout:
+            if self.ping_timeout is not None and self.last_ping is not None and (now - self.last_ping) >= self.ping_timeout:
                 return "timeout"
             return None
 
@@ -784,7 +793,7 @@ def main(argv=None):
     if not args.no_browser:
         open_browser_later(url)
 
-    # v1.0.0 🪟 탭을 닫은 뒤(ui-bye) 5초, 또는 ping 이 15초 끊기면 httpd 를 내려 .exe 가 깔끔하게 종료된다
+    # v1.4.3 🪟 탭을 닫은 뒤(ui-bye) 5초 뒤 httpd 를 내려 .exe 가 깔끔하게 종료된다 — ping 끊김 타임아웃은 비활성(장시간 대기 먹통 방지)
     watcher = None
     if app.auto_exit:
         def _shutdown_from_watcher(reason):

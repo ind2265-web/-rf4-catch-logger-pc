@@ -298,6 +298,8 @@ class CaptureEngine:
         self._loading_active = False
 
         self.stats = self._blank_stats()
+        # v1.4.3 🛠 OCR 확인 뒤로 미룬 알림음 대기 기록 id — 조과로 확인되면 울리고, 장비창 오인식이면 조용히 버린다
+        self._pending_chime_rids = set()
         self.logs = deque(maxlen=80)
         self.events = deque(maxlen=40)
         self._seq = 0
@@ -316,7 +318,7 @@ class CaptureEngine:
     def _blank_stats(self):
         return {
             "checks": 0, "popups": 0, "saves": 0, "chimes": 0, "ocrDone": 0, "ocrFailed": 0,
-            "f12Found": 0, "f12Baseline": 0, "errors": 0,
+            "f12Found": 0, "f12Baseline": 0, "errors": 0, "autoSkipped": 0,
             "lastDetectMs": None, "lastSnapMs": None,
             "loadingDetected": 0, "loadingSwitches": 0, "lastLoadingMs": None,
         }
@@ -427,6 +429,7 @@ class CaptureEngine:
                 self._loading_done_sig = None
                 self._loading_last_title = ""
                 self._loading_active = False
+                self._pending_chime_rids.clear()
                 self._stop_evt = threading.Event()
                 stop_evt = self._stop_evt
                 self.running = True
@@ -499,6 +502,31 @@ class CaptureEngine:
                     self.stats["errors"] += 1
                     if error_streak == 1:
                         self.log(f"화면 캡처 실패: {e}", "err")
+                    # v1.4.3 🛠 모니터 절전·디스플레이 초기화 등으로 캡처기가 죽으면 error_streak 10 으로 포기하기 전에
+                    # grabber 를 다시 열어 본다 (1·4·7회째 시도 — 재연결에 성공해도 다음 grab 이 성공해야 streak 이 풀린다)
+                    if error_streak < 10 and (error_streak == 1 or (error_streak - 1) % 3 == 0):
+                        new_grabber = None
+                        try:
+                            new_grabber = self._make_grabber()
+                            new_W, new_H = new_grabber.size()
+                        except Exception as e2:
+                            new_grabber = None
+                            if error_streak == 1:
+                                self.log(f"화면 캡처기 다시 열기 실패: {e2}", "warn")
+                        if new_grabber is not None:
+                            old_grabber = grabber
+                            grabber = new_grabber
+                            try:
+                                if old_grabber is not None:
+                                    old_grabber.close()
+                            except Exception:
+                                pass
+                            if (new_W, new_H) != (W, H):
+                                W, H = new_W, new_H
+                                self.screen_size = {"w": W, "h": H}
+                                btn = catch_button_region(W, H)
+                                bsx, bsy, bsw, bsh = pixel_rect(btn, W, H)
+                            self.log(f"화면 캡처기를 다시 연결했습니다 ({W}×{H}) — 화면 감지를 계속합니다.", "warn")
                     if error_streak >= 10:
                         self.log("화면 캡처가 계속 실패해 감시를 중지했습니다.", "err")
                         break
@@ -658,6 +686,15 @@ class CaptureEngine:
                 room.notify_record(rid)
             except Exception:
                 pass
+
+    # ------------------------------------------------------------------ v1.4.3 🛠 자동 스냅 알림음 유예/확정
+    def _resolve_pending_chime(self, rid, play):
+        """OCR 확인을 기다리던 알림음 대기 id 를 정리한다 — play=True 면 지금 소리를 낸다."""
+        with self.lock:
+            was_pending = rid in self._pending_chime_rids
+            self._pending_chime_rids.discard(rid)
+        if was_pending and play:
+            self._play_chime()
 
     def _crop_hud_from_image(self, img):
         """스크린샷/프레임 전체 이미지에서 하단 HUD 좌표 칸을 잘라낸다 (글자가 보일 때만)."""
@@ -929,7 +966,10 @@ class CaptureEngine:
             except Exception:
                 pass
         # ③ 통과하자마자 ‘띠링~’ — 저장·인코딩보다 소리부터!
-        self._play_chime()
+        #    v1.4.3 🛠 OCR 을 쓸 수 있으면 알림음은 OCR 확인 뒤로 미룬다 — 장비창 등 조과가 아닌 화면에는 소리가 나지 않는다
+        ocr_available = bool(self.ocr and self.ocr.info().get("available"))
+        if not ocr_available:
+            self._play_chime()
         region = self.store.region(W, H)
         box = vision.compute_clip_box(frame, region, chips)
         full_img, small_img = vision.crop_clip_full(frame, box)
@@ -965,7 +1005,10 @@ class CaptureEngine:
             "ocrAt": None,
             **self._capture_meta(),
         })
-        self._notify_room(rid)
+        if ocr_available:
+            with self.lock:
+                self._pending_chime_rids.add(rid)
+        # v1.4.3 🛠 공유 방에는 OCR 로 조과가 확인된 뒤에만 보낸다 (장비창 오인식·미인식 도배 방지)
         done_ms = (time.perf_counter() - t0) * 1000.0
         self._last_snap_at = time.perf_counter()
         self._last_snap_fp = vision.catch_signature(frame)
@@ -1309,12 +1352,15 @@ class CaptureEngine:
         info = self.ocr.info() if self.ocr else {"available": False}
         if not info.get("available"):
             self.store.update_record(rid, {"ocrStatus": "unavailable", "ocrEngine": info.get("engine") or "none"})
+            # OCR 이 갑자기 사라졌으면 미뤄 둔 알림음을 지금 울려 준다 (예전 동작 유지)
+            self._resolve_pending_chime(rid, True)
             self._notify_room(rid)
             return
         try:
             self._ocr_q.put_nowait(("clip", rid, full_img, hud_crop))
         except Exception:
             self.store.update_record(rid, {"ocrStatus": "failed"})
+            self._resolve_pending_chime(rid, True)
 
     def _ocr_loop(self):
         while not self._ocr_stop.is_set():
@@ -1345,15 +1391,19 @@ class CaptureEngine:
                         self.store.update_record(rid, {"ocrStatus": "failed"})
                 except Exception:
                     pass
+                if isinstance(rid, str):
+                    self._resolve_pending_chime(rid, False)
                 self.log(f"OCR 처리 오류: {e}", "warn")
 
     def _run_ocr_job(self, rid, full_img, hud_crop=None):
         rec = self.store.get_record(rid)
         if not rec:
+            self._resolve_pending_chime(rid, False)
             return
         info = self.ocr.info()
         if not info.get("available"):
             self.store.update_record(rid, {"ocrStatus": "unavailable", "ocrEngine": info.get("engine") or "none"})
+            self._resolve_pending_chime(rid, True)
             self._notify_room(rid)
             return
         t0 = time.perf_counter()
@@ -1368,9 +1418,10 @@ class CaptureEngine:
         raw_texts = []
         total_ms = 0
         last_err = ""
+        ok_passes = 0
 
         def run_pass(label, im):
-            nonlocal total_ms, last_err
+            nonlocal total_ms, last_err, ok_passes
             tmp_path = os.path.join(self.store.tmp_dir, f"ocr_{rid}_{label}.png")
             try:
                 im.save(tmp_path, optimize=True)
@@ -1383,6 +1434,7 @@ class CaptureEngine:
                 except Exception:
                     pass
             if res.get("ok"):
+                ok_passes += 1
                 total_ms += int(res.get("ms") or 0)
                 text = (res.get("text") or "").strip()
                 if text:
@@ -1404,16 +1456,38 @@ class CaptureEngine:
             self._hud_from_image(rid, hud_crop)
         elapsed_ms = int((time.perf_counter() - t0) * 1000) if total_ms == 0 else total_ms
         now_ms = int(time.time() * 1000)
+        is_auto = rec.get("source") == "auto"
+        ocr_ran = ok_passes > 0
+        ocr_text = collapse(" / ".join(raw_texts))[:240]
+
+        def discard_auto():
+            # v1.4.3 🛠 자동 감지 오인식(장비창 등) — 어종·무게·길이가 모두 없으면 기록·클립·공유·알림음을 남기지 않는다
+            self._resolve_pending_chime(rid, False)
+            deleted = self.store.delete_record(rid)
+            with self.lock:
+                if deleted:
+                    self.stats["saves"] = max(0, int(self.stats.get("saves") or 0) - 1)
+                self.stats["autoSkipped"] = int(self.stats.get("autoSkipped") or 0) + 1
+            self.log("⏭️ 조과 창 아님(어종·무게·길이 없음) — 자동 제외", "warn")
+            return deleted
+
         if not parses:
+            if is_auto and ocr_ran:
+                discard_auto()
+                return
             self.store.update_record(rid, {"ocrStatus": "failed", "ocrMs": elapsed_ms, "ocrEngine": info.get("engine") or "", "ocrAt": now_ms})
+            self._resolve_pending_chime(rid, True)
             self._notify_room(rid)
             self.stats["ocrFailed"] += 1
             self.log(f"OCR에서 글자를 찾지 못했습니다{(' — ' + last_err) if last_err else ''}", "warn")
             return
-        ocr_text = collapse(" / ".join(raw_texts))[:240]
         if best is None:
+            if is_auto and ocr_ran:
+                discard_auto()
+                return
             self.store.update_record(rid, {"ocrStatus": "failed", "ocrMs": elapsed_ms, "ocrText": ocr_text,
                                            "ocrEngine": info.get("engine") or "", "ocrAt": now_ms})
+            self._resolve_pending_chime(rid, True)
             self._notify_room(rid)
             self.stats["ocrFailed"] += 1
             return
@@ -1421,6 +1495,11 @@ class CaptureEngine:
         fish = best.get("name") if saveable else ""
         weight = best.get("weightG")
         length = best.get("lengthCm")
+        # v1.4.3 🛠 장비창 오인식 차단 — 자동 감지인데 OCR 을 돌렸는데도 어종·무게·길이가 모두 비면 조과 창이 아니다
+        # (‘미상’ 처럼 어종을 못 읽었어도 무게·길이가 있으면 실제 조과이므로 유지한다)
+        if is_auto and ocr_ran and not fish and weight is None and length is None:
+            discard_auto()
+            return
         # 등급 배지: OCR 로 읽은 문구(우선, 특히 트로피·슈퍼 트로피) + 색깔 배지 색(보조)을 합친다.
         # 색 보조의 트로피는 vision.detect_grade_colors 가 확실한 금색 배지 알약을 확인했을 때만 돌려준다.
         grade_toks = set(x for x in (best.get("grade") or "").split(",") if x)
@@ -1448,6 +1527,9 @@ class CaptureEngine:
             "grade": grade,
             "silverEst": silver_est,
         }
+        if is_auto:
+            # v1.4.3 🛠 OCR 로 조과가 확인된 순간에만 알림음을 낸다
+            self._resolve_pending_chime(rid, bool(fish or weight is not None or length is not None))
         updated = self.store.update_record(rid, patch)
         self._notify_room(rid)
         self.stats["ocrDone"] += 1
