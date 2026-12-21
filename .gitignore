@@ -1,0 +1,11 @@
+# 사용자 데이터 · 캐시
+data/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# PyInstaller 빌드 산출물
+build/
+dist/
+*.spec

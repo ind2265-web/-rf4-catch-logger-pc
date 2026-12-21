@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>RF4 조과 기록기 — PC판</title>
+<meta name="description" content="러시안 피싱 4(RF4) 조과 창을 60ms 마다 화면 영역만 픽셀 감지해 순간적으로 잘라 저장하고 Windows 내장 한국어 OCR로 어종·무게·길이를 기록하는 초고속 윈도우 PC 네이티브 조과 기록기">
+<link rel="icon" type="image/png" href="assets/sundae-favicon.png">
+<!-- v1.0.0 🪟 정식판 — 윈도우 .exe(검은 콘솔 창 없음 · 순대 아이콘) · 브라우저 탭을 닫으면 5초 뒤 자동 종료(ui-ping / ui-bye) -->
+<!-- v1.4.2 ✨ 자동 해상도 + RF4 21종 해상도 전체 — #selPreset · #setPreset 첫 항목 '✨ 자동 (모니터 맞춤)' 기본 선택, 16:9 · 16:10 · 4:3·5:4·5:3 · 21:9 묶음 -->
+<!-- v1.4.1 📖 사용법 창 — 한눈에 보는 1·2·3·4 가이드 이미지(assets/help-guide.png) + 4줄 요약 + 1줄 개인정보 안내 -->
+<!-- v1.4.0 🗺️ 로딩 화면 수역 자동 전환 — 위·아래 어두운 띠(#191919)와 오른쪽 위 흰 수역 이름을 픽셀 검사 → 제목만 OCR → 수역 일치 시 자동 전환 -->
+<!-- v1.3.9 ✏️ 조과 직접 수정(#editCatchDlg) · 오인식 자동 학습(data/aliases.json) — 메모장 행의 ✏️ 버튼으로 어종·무게·길이·수역을 고치고 OCR 오인식을 다음부터 자동 보정 -->
+<!-- v1.3.8 👑 수역 총 무게 1등 왕관 배지(#mapKingBadge) — 수역 지도 카드 헤더 오른쪽, 최근 72시간 내 조과 + 공유 방 조과 합산 -->
+<!-- v1.3.7 👥 현재 접속자 수·닉네임 표시(👥 접속 N명) · 상단에서 안 쓰는 F12 폴더 모드 전환과 직접 스냅 버튼 숨김 -->
+<!-- v1.3.6 🐾 개발자 배지(🐾 개발자 : happy new yearr)를 상단 ▶ 감시 시작 옆으로 이동 · 카드 순대 스티커를 제목 왼쪽 인라인으로 정리 · 오솔길 순대 배너 추가 -->
+<!-- v1.3.5 🌐 공유 방 기본 자동 연결 (기본 방 rf4-korea) -->
+<!-- v1.3.4 🔥 지도 활성 포인트(친구 조과 · rf4db 핫스팟) 레이어 -->
+<!-- v1.3.2 🐾 귀여운 한글 웹폰트 — 제목·배지 Jua / 본문 Gowun Dodum (오프라인 시 시스템 글꼴로 대체) -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Jua&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ================= 상단 바 ================= -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="bar-row bar-main">
+      <div class="brand">
+        <img class="brand-badge" src="assets/sundae-badge.png" alt="순대 퍼그 배지" width="56" height="56">
+        <div class="brand-text">
+          <h1>RF4 조과 기록기 <span class="brand-pc">PC판</span></h1>
+          <div class="brand-meta">
+            <span class="brand-ver" id="brandVer">v1.0.0 · 정식판 · 초고속 윈도우 네이티브</span>
+            <span class="brand-edition">🐾 순대 에디션</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- v1.3.7: 상단을 깔끔하게 — 자동(화면 감지) 모드로 고정 동작하고 F12 폴더 모드 전환은 숨김 (백엔드·API 는 그대로 동작) -->
+      <div class="rec-mode" role="tablist" aria-label="인식 모드 선택" hidden>
+        <button id="modeAuto" type="button" class="rec-mode-btn" role="tab" aria-selected="true" data-mode="auto" title="60ms 마다 화면의 조과 창 버튼 영역만 mss 로 픽셀 감지해 조과 순간 즉시 잘라 저장합니다">📺 자동 <span class="rm-sub">(화면 감지)</span></button>
+        <button id="modeF12" type="button" class="rec-mode-btn" role="tab" aria-selected="false" data-mode="f12" title="RF4 에서 F12 로 찍어 저장되는 스크린샷 폴더를 감시해 새 스샷의 조과 부분을 자동으로 잘라 저장합니다">📸 F12 폴더 <span class="rm-sub">(스샷 감시)</span></button>
+      </div>
+
+      <div class="hero-actions">
+        <button id="btnStart" type="button" class="btn pri btn-start" title="감시를 시작합니다. 조과 창이 뜨는 순간 0ms 알림음과 함께 조과 스냅이 저장됩니다.">▶ 감시 시작</button>
+        <span class="newyear-pill hero-dev-pill" title="만든 사람 크레딧">🐾 개발자 : happy new yearr</span>
+      </div>
+
+      <div class="status-line">
+        <span id="captureDot" class="rec-dot" title="감시 꺼짐"></span>
+        <span id="pillState" class="pill">대기 중</span>
+        <span id="pillSpeed" class="pill" title="마지막 조과 창 감지에 걸린 시간">⚡ 대기</span>
+        <span id="pillCount" class="pill">조과 0건</span>
+        <span id="pillOcr" class="pill">OCR 확인 중</span>
+      </div>
+    </div>
+
+    <div class="bar-row bar-controls">
+      <button id="btnSound" type="button" class="btn sound-toggle" aria-pressed="true" title="알림음 설정 — 켜기/끄기 · 음량 · 소리 바꾸기">🐶 알림음 설정 · 100%</button>
+
+      <label class="ctl-select" id="monSelWrap" for="selMonitor" title="자동 감시가 화면을 캡처할 모니터를 고릅니다 — 게임이 떠 있는 모니터를 선택하세요" hidden>
+        <span class="ctl-label">🖥 모니터</span>
+        <select id="selMonitor" aria-label="캡처 모니터 선택"></select>
+      </label>
+      <button id="btnMonitorPicker" type="button" class="btn ghost small monitor-pick-btn" title="모니터 1·2 의 실제 화면을 미리 찍어 보고 게임이 떠 있는 모니터를 골라 캡처 대상을 정합니다">🖼 화면 보고 고르기</button>
+
+      <label class="ctl-select" id="presetWrap" for="selPreset" title="게임 화면 해상도에 맞춰 조과 팝업 인식 영역을 맞춥니다 — 기본은 ✨ 자동(모니터 해상도 맞춤), 고르는 즉시 저장됩니다">
+        <span class="ctl-label">🖥 해상도</span>
+        <select id="selPreset" aria-label="해상도 프리셋 선택">
+          <option value="auto">✨ 자동 (모니터 맞춤)</option>
+          <optgroup label="16:9">
+            <option value="1360x768">1360×768</option>
+            <option value="1366x768">1366×768</option>
+            <option value="1600x900">1600×900</option>
+            <option value="1920x1080">1920×1080 (FHD)</option>
+            <option value="2560x1440">2560×1440 (QHD)</option>
+            <option value="3840x2088">3840×2088</option>
+            <option value="3840x2160">3840×2160 (4K)</option>
+          </optgroup>
+          <optgroup label="16:10">
+            <option value="1280x800">1280×800</option>
+            <option value="1440x900">1440×900</option>
+            <option value="1600x1024">1600×1024</option>
+            <option value="1680x1050">1680×1050</option>
+            <option value="1920x1200">1920×1200</option>
+            <option value="2560x1600">2560×1600 (16:10)</option>
+          </optgroup>
+          <optgroup label="4:3 · 5:4 · 5:3">
+            <option value="1280x768">1280×768</option>
+            <option value="1300x768">1300×768</option>
+            <option value="1280x960">1280×960</option>
+            <option value="1280x1024">1280×1024</option>
+            <option value="1440x1080">1440×1080</option>
+            <option value="1600x1200">1600×1200</option>
+            <option value="1920x1440">1920×1440</option>
+            <option value="2048x1536">2048×1536</option>
+          </optgroup>
+          <optgroup label="21:9">
+            <option value="2560x1080">2560×1080</option>
+            <option value="3440x1440">3440×1440 (21:9)</option>
+          </optgroup>
+          <optgroup label="직접 맞춤">
+            <option value="custom">직접 맞춤</option>
+          </optgroup>
+        </select>
+      </label>
+
+      <label class="ctl-select" for="selWaterbody" title="현재 낚시 중인 수역 — 수역을 바꾸면 그 수역의 기록만 메모장·리포트·지도에 표시됩니다 (다른 수역 기록은 그대로 보관)">
+        <span class="ctl-label">🗺 수역</span>
+        <select id="selWaterbody" aria-label="수역 선택"></select>
+      </label>
+
+      <label class="ctl-select player-pill" for="inpPlayerName" title="조과 기록과 공유 방에 표시되는 내 닉네임 — 입력하고 Enter 또는 바깥을 누르면 바로 저장됩니다">
+        <span class="ctl-label">👤 닉네임</span>
+        <input id="inpPlayerName" type="text" maxlength="24" placeholder="닉네임" aria-label="플레이어 닉네임" autocomplete="off" spellcheck="false">
+      </label>
+
+      <span class="bar-grow"></span>
+
+      <!-- v1.3.7: 상단을 깔끔하게 — 직접 스냅 버튼은 숨김 (F9 전역 단축키와 /api/snap 은 그대로 동작) -->
+      <button id="btnSnap" type="button" class="btn ghost small" hidden title="지금 화면에서 바로 조과 스냅을 찍습니다 (전역 단축키)">
+        ⌨ 직접 스냅 <kbd id="hotkeyLabel">F9</kbd>
+      </button>
+      <button id="btnRoom" type="button" class="btn ghost small" title="공유 방 — 같은 방의 플레이어와 조과를 주고받습니다 (Cloudflare Worker 릴레이)">👥 접속 확인 중</button>
+      <button id="btnSettings" type="button" class="btn ghost small">⚙ 설정</button>
+      <button id="btnHelp" type="button" class="btn ghost small">사용법</button>
+    </div>
+  </div>
+</header>
+
+<!-- ================= 본문 ================= -->
+<main class="layout">
+
+  <!-- 좌측 상단: 수역 지도 -->
+  <section class="card map-card" id="mapCard" aria-labelledby="mapTitle">
+    <div class="card-head">
+      <div class="card-title-wrap">
+        <div class="card-title-row">
+          <img class="card-sundae card-sundae-map" src="assets/sundae-map.png" alt="탐험가 순대" width="36" height="36">
+          <h2 id="mapTitle">🗺 수역 지도</h2>
+          <!-- v1.3.8 👑 수역 총 무게 1등 왕관 배지 — 카드 헤더 오른쪽(제목 줄), 툴팁에 최근 3일 총 무게 상위 3명 -->
+          <span id="mapKingBadge" class="map-king-badge empty" role="status" aria-live="polite" title="수역 최근 3일 총 무게 순위">👑 1등 · 아직 기록 없음</span>
+        </div>
+        <p class="sub">현재 수역의 지도에 좌표(<code>X:Y</code>)가 기록된 조과를 핀으로 표시합니다 — 핀에 마우스를 올리거나 누르면 어종·무게·닉네임·좌표를 보여 줍니다 (휠로 확대/축소, 끌어서 이동)</p>
+      </div>
+      <div class="head-actions">
+        <span id="mapBadge" class="map-badge"></span>
+        <span id="mapBounds" class="muted small-note mono"></span>
+        <button id="mapZoomOut" type="button" class="btn ghost small" title="축소" aria-label="지도 축소">－</button>
+        <button id="mapZoomIn" type="button" class="btn ghost small" title="확대" aria-label="지도 확대">＋</button>
+        <button id="mapFit" type="button" class="btn ghost small" title="수역 전체가 보이게 맞춤">⤢ 맞춤</button>
+        <button id="mapToggle" type="button" class="btn ghost small" aria-expanded="true" title="수역 지도 접기/펴기">접기</button>
+      </div>
+    </div>
+    <div class="paw-rule" aria-hidden="true"><span>🐾</span></div>
+    <div class="map-layer-bar" id="mapLayerBar">
+      <label class="layer-check peer" for="chkPeerSpots" title="같은 공유 방의 친구 조과를 지도에 겹쳐 표시합니다 (하늘색 원 핀 · 기본 켜짐)">
+        <input type="checkbox" id="chkPeerSpots" aria-label="친구 조과 표시" checked>
+        <span>👥 친구 조과</span>
+      </label>
+      <label class="layer-check spot" for="chkActiveSpots" title="rf4db 오늘의 활성 포인트(핫스팟)를 지도에 겹쳐 표시합니다 (호박색 다이아몬드 핀 · 기본 켜짐)">
+        <input type="checkbox" id="chkActiveSpots" aria-label="활성 포인트 표시" checked>
+        <span>🔥 활성 포인트</span>
+      </label>
+      <span id="mapSpotsUpdated" class="muted small-note"></span>
+      <div class="map-legend" id="mapLegend" aria-label="지도 범례">
+        <span class="lg-item lg-mine" id="lgMine" title="내가 잡은 조과 (민트색 원 핀)"><i class="lg-pin lg-circle lg-mint"></i>내 조과<em id="lgMineCount"></em></span>
+        <span class="lg-item lg-peer" id="lgPeer" hidden title="공유 방 친구의 조과 (하늘색 원 핀)"><i class="lg-pin lg-circle lg-sky"></i>친구 조과<em id="lgPeerCount"></em></span>
+        <span class="lg-item lg-spot" id="lgSpot" hidden title="rf4db 오늘의 활성 포인트 (호박색 다이아몬드 핀)"><i class="lg-pin lg-diamond"></i>🔥 활성 포인트<em id="lgSpotCount"></em></span>
+      </div>
+    </div>
+    <div id="mapWrap" class="map-wrap">
+      <canvas id="mapCanvas" role="img" aria-label="수역 지도와 조과 좌표 핀"></canvas>
+      <div id="mapTip" class="map-tip" hidden></div>
+      <div id="mapEmpty" class="map-empty" hidden></div>
+    </div>
+    <div class="map-foot">
+      <span class="muted small-note">핀: <b>● 민트 원</b> = 내 조과 · <b>● 하늘 원</b> = 친구 조과(공유 방) · <b>◆ 호박색 다이아몬드</b> = 오늘의 활성 포인트(rf4db) · 크기=무게 · 좌표는 RF4 오른쪽 아래 HUD 의 <code>X:Y</code> 를 자동으로 읽어 기록합니다</span>
+    </div>
+  </section>
+
+  <!-- 우측 상단: 조과 메모장 -->
+  <section class="card notepad-card" id="recordsCard" aria-labelledby="recordsTitle">
+    <div class="card-head">
+      <div class="card-title-wrap">
+        <div class="card-title-row">
+          <img class="card-sundae card-sundae-notepad" src="assets/sundae-notepad.png" alt="메모하는 순대" width="36" height="36">
+          <h2 id="recordsTitle">조과 메모장</h2>
+        </div>
+        <p class="sub">조과 창이 뜨는 순간 <b>어종 · 무게 · 길이</b>를 잘라 저장하고, Windows 내장 한국어 OCR이 백그라운드에서 이름을 채웁니다</p>
+      </div>
+      <div class="head-actions">
+        <span id="tableCount" class="muted count-badge"></span>
+        <button id="btnClearAll" type="button" class="btn ghost small danger" title="현재 선택한 수역의 기록만 지웁니다 — 다른 수역의 기록은 그대로 보관됩니다 (되돌릴 수 없음)">🧹 이 수역 비우기</button>
+      </div>
+    </div>
+    <div class="paw-rule" aria-hidden="true"><span>🐾</span></div>
+
+    <div id="ocrGuide" class="ocr-guide" hidden></div>
+
+    <div id="clipList" class="clip-list" aria-live="polite"></div>
+    <div id="recordsEmpty" class="empty-state">
+      <img class="empty-mascot" src="assets/sundae-waiting.png" alt="낚시하는 순대" width="130" height="130">
+      <b>아직 잡힌 물고기가 없어요 🐾</b>
+      <span>RF4를 켜고 <b>▶ 감시 시작</b>을 누른 뒤 낚시하면, 조과 창이 뜨는 순간 조과 스냅 조각이 여기에 차곡차곡 쌓입니다.</span>
+      <span class="empty-tip">게임 중에는 <kbd>F9</kbd> 로 직접 스냅을 찍을 수도 있습니다.</span>
+    </div>
+
+    <div class="np-foot">
+      <span id="storageInfo" class="muted"></span>
+      <span id="lastLogLine" class="muted last-log"></span>
+    </div>
+  </section>
+
+  <!-- v1.3.6 🐾 오솔길 뛰어가는 순대 배너 — 상단 2열 그리드와 하단 리포트 사이 -->
+  <div class="trail-banner-wrap">
+    <img src="assets/sundae-trail-banner.png" alt="오솔길 뛰어가는 순대" class="trail-banner-img">
+  </div>
+
+  <!-- 하단 (전체 너비): 실시간 조과 요약 리포트 & 차트 -->
+  <section class="card report-card" id="reportCard" aria-labelledby="reportTitle">
+    <div class="card-head">
+      <div class="card-title-wrap">
+        <div class="card-title-row">
+          <img class="card-sundae card-sundae-report" src="assets/sundae-trophy.png" alt="트로피를 안은 순대" width="36" height="36">
+          <h2 id="reportTitle">실시간 조과 요약 리포트</h2>
+        </div>
+        <p class="sub">기록이 쌓이면 즉시 갱신 · KPI 카드 · 어종별 요약표 · 시간대별 활성 · 차트</p>
+      </div>
+      <div class="head-actions">
+        <button id="btnReportPng" type="button" class="btn pri small" title="리포트 전체(표·차트 포함)를 한 장의 PNG 이미지로 저장합니다">📥 리포트 PNG 저장</button>
+        <button id="btnSheetPng" type="button" class="btn small" title="모든 조과 스냅을 번호·어종·무게·시간과 함께 한 장의 카톡 공유용 PNG 시트로 저장합니다">📥 스냅 시트 PNG 저장</button>
+      </div>
+    </div>
+    <div class="paw-rule" aria-hidden="true"><span>🐾</span></div>
+
+    <div class="report-scroll">
+      <article id="reportPaper" class="report-paper" aria-label="조과 요약 리포트"></article>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  모든 데이터는 이 PC의 <code>data</code> 폴더에만 저장됩니다 · 화면 캡처와 스냅은 어디에도 업로드되지 않습니다 · <b>Windows 내장 OCR (한국어)</b> · 글꼴 Jua · Gowun Dodum (Google Fonts · 오프라인 시 기본 글꼴)
+</footer>
+
+<!-- ================= 스냅 크게 보기 ================= -->
+<dialog id="clipDlg" class="modal clip-modal" aria-labelledby="clipDlgTitle">
+  <div class="modal-head">
+    <div>
+      <h2 id="clipDlgTitle">조과 스냅</h2>
+      <p class="sub" id="clipDlgSub"></p>
+    </div>
+    <button id="clipDlgClose" type="button" class="icon-btn" aria-label="닫기">✕</button>
+  </div>
+  <div class="clip-dlg-body">
+    <img id="clipDlgImg" alt="조과 스냅 크게 보기">
+  </div>
+  <div class="clip-dlg-meta" id="clipDlgMeta"></div>
+</dialog>
+
+<!-- ================= 설정 ================= -->
+<dialog id="settingsDlg" class="modal settings-modal" aria-labelledby="settingsTitle">
+  <div class="modal-head">
+    <div>
+      <h2 id="settingsTitle">⚙ 설정</h2>
+      <p class="sub">전역 단축키 · F12 스크린샷 폴더 · Windows OCR 상태 · 스샷 파일 직접 열기</p>
+    </div>
+    <button id="settingsClose" type="button" class="icon-btn" aria-label="닫기">✕</button>
+  </div>
+  <div class="settings-body">
+    <div class="set-grid">
+      <label class="set-field">
+        <b>🖥 캡처 모니터</b>
+        <select id="setMonitor" aria-label="캡처 모니터 선택"></select>
+        <small class="muted">자동 감시가 화면을 캡처할 모니터입니다. 듀얼 모니터라면 게임이 떠 있는 모니터(예: 모니터 2)를 고르세요.</small>
+      </label>
+      <label class="set-field">
+        <b>🖥 해상도</b>
+        <select id="setPreset" aria-label="해상도 프리셋 선택">
+          <option value="auto">✨ 자동 (모니터 맞춤)</option>
+          <optgroup label="16:9">
+            <option value="1360x768">1360×768</option>
+            <option value="1366x768">1366×768</option>
+            <option value="1600x900">1600×900</option>
+            <option value="1920x1080">1920×1080 (FHD)</option>
+            <option value="2560x1440">2560×1440 (QHD)</option>
+            <option value="3840x2088">3840×2088</option>
+            <option value="3840x2160">3840×2160 (4K)</option>
+          </optgroup>
+          <optgroup label="16:10">
+            <option value="1280x800">1280×800</option>
+            <option value="1440x900">1440×900</option>
+            <option value="1600x1024">1600×1024</option>
+            <option value="1680x1050">1680×1050</option>
+            <option value="1920x1200">1920×1200</option>
+            <option value="2560x1600">2560×1600 (16:10)</option>
+          </optgroup>
+          <optgroup label="4:3 · 5:4 · 5:3">
+            <option value="1280x768">1280×768</option>
+            <option value="1300x768">1300×768</option>
+            <option value="1280x960">1280×960</option>
+            <option value="1280x1024">1280×1024</option>
+            <option value="1440x1080">1440×1080</option>
+            <option value="1600x1200">1600×1200</option>
+            <option value="1920x1440">1920×1440</option>
+            <option value="2048x1536">2048×1536</option>
+          </optgroup>
+          <optgroup label="21:9">
+            <option value="2560x1080">2560×1080</option>
+            <option value="3440x1440">3440×1440 (21:9)</option>
+          </optgroup>
+          <optgroup label="직접 맞춤">
+            <option value="custom">직접 맞춤</option>
+          </optgroup>
+        </select>
+        <small class="muted">기본은 <b>✨ 자동 (모니터 맞춤)</b> — 켤 때 실제 모니터(창) 해상도 비율을 읽어 조과 영역을 맞춥니다. RF4를 창 모드로 띄워 어긋날 때만 직접 골라 보세요.</small>
+      </label>
+      <label class="set-field">
+        <b>⌨ 전역 단축키</b>
+        <select id="setHotkey" aria-label="전역 단축키 선택"></select>
+        <small id="setHotkeyHint" class="muted"></small>
+      </label>
+      <label class="set-field">
+        <b>👤 플레이어 닉네임</b>
+        <input id="setPlayerName" type="text" maxlength="24" placeholder="예: 진수" autocomplete="off" spellcheck="false">
+        <small class="muted">새 조과 기록과 공유 방에 표시되는 닉네임입니다. 상단 <b>👤 닉네임</b> 에서도 바로 바꿀 수 있습니다.</small>
+      </label>
+      <label class="set-field">
+        <b>📁 F12 스크린샷 폴더</b>
+        <input id="setF12Folder" type="text" spellcheck="false" placeholder="예: C:\Users\이름\Documents\Russian Fishing 4\Screenshots">
+        <small class="muted">RF4에서 F12로 찍은 스크린샷이 저장되는 폴더입니다. 기본값은 ‘문서\Russian Fishing 4\Screenshots’.</small>
+      </label>
+    </div>
+
+    <div class="set-block">
+      <b>🖼 스샷 파일 직접 열기</b>
+      <p class="muted small-note">폴더 감시 없이도 스크린샷 이미지(PNG · JPG · WEBP)를 직접 골라 조과 부분만 잘라 기록할 수 있습니다 (여러 장 선택 가능).</p>
+      <div class="set-file-row">
+        <button id="btnPickShots" type="button" class="btn small pri">🖼 스샷 파일 고르기</button>
+        <input id="shotFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/*" multiple hidden>
+        <span id="uploadStatus" class="muted"></span>
+      </div>
+    </div>
+
+    <div class="set-block">
+      <b>🔤 OCR 상태</b>
+      <div id="setOcrInfo" class="ocr-info"></div>
+    </div>
+
+    <div class="set-block">
+      <b>📂 데이터 저장 위치</b>
+      <p class="mono small-note" id="setDataDir"></p>
+      <p class="muted small-note">기록은 <code>records.json</code>, 설정은 <code>settings.json</code>, 스냅 이미지는 <code>clips\</code> 폴더에 저장됩니다.</p>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <button id="settingsSave" type="button" class="btn pri">저장하고 닫기</button>
+    <button id="settingsCancel" type="button" class="btn ghost">닫기</button>
+  </div>
+</dialog>
+
+<!-- ================= 🔊 알림음 설정 (v1.4.2 🐶 순대 멍! 기본 · 5가지 소리) ================= -->
+<dialog id="soundDlg" class="modal sound-modal" aria-labelledby="soundTitle">
+  <div class="modal-head">
+    <div>
+      <h2 id="soundTitle">🔊 알림음 설정</h2>
+      <p class="sub">조과 스냅이 저장되는 순간 들려주는 소리와 음량을 고릅니다.</p>
+    </div>
+    <button id="soundClose" type="button" class="icon-btn" aria-label="닫기">✕</button>
+  </div>
+  <div class="sound-body">
+    <label class="sound-row sound-on-row" for="dlgSoundOn">
+      <input id="dlgSoundOn" type="checkbox" checked aria-label="알림음 켜기">
+      <b>알림음 켜기</b>
+      <span class="muted small-note">끄면 조과 스냅이 저장돼도 소리가 나지 않습니다.</span>
+    </label>
+    <div class="sound-row">
+      <b>음량</b>
+      <div class="sound-vol" id="soundVolWrap" title="알림음 음량 (0~100%) — 슬라이더를 놓으면 선택한 소리를 미리 들려줍니다">
+        <label for="rngSoundVol">🔊</label>
+        <input id="rngSoundVol" type="range" min="0" max="100" step="5" value="100" aria-label="알림음 음량 (%)">
+        <span id="soundVolVal" class="sound-vol-val mono">100%</span>
+      </div>
+    </div>
+    <div class="sound-row sound-type-row">
+      <b>소리 선택</b>
+      <select id="dlgSoundType" aria-label="알림음 종류">
+        <optgroup label="🐶 강아지 소리">
+          <option value="woof">🐶 순대 멍! (기본)</option>
+          <option value="puppy">🐾 아기 강아지 멍!</option>
+          <option value="squeak">🧸 삑삑이 인형</option>
+        </optgroup>
+        <optgroup label="🗣️ 사람 소리">
+          <option value="voice-yeongcha">🗣️ "죠아쒀! 영차!"</option>
+          <option value="voice-joasseo">🗣️ "조아쒀!!"</option>
+          <option value="voice-fish-on">🗣️ "어복! 잡았다!"</option>
+          <option value="voice-nice-catch">🗣️ "나이스~ 기록 완료!"</option>
+          <option value="voice-big-one">🗣️ "오, 한 마리 왔네요!"</option>
+        </optgroup>
+        <optgroup label="🔔 기본 알림음">
+          <option value="ding">🔔 띠링</option>
+          <option value="coin">🎮 레트로 코인</option>
+        </optgroup>
+      </select>
+    </div>
+    <div class="sound-preview-row">
+      <button id="btnSoundPreview" type="button" class="btn small pri" title="지금 고른 소리를 지금 음량으로 바로 들려줍니다">▶ 미리듣기</button>
+      <span class="muted small-note" id="soundPreviewHint">지금 고른 소리를 지금 음량으로 들려줍니다.</span>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <button id="soundSave" type="button" class="btn pri">저장</button>
+    <button id="soundCancel" type="button" class="btn ghost">닫기</button>
+  </div>
+</dialog>
+
+<!-- ================= 사용법 ================= -->
+<dialog id="helpDlg" class="modal help-modal" aria-labelledby="helpTitle">
+  <div class="modal-head">
+    <h2 id="helpTitle">사용법</h2>
+    <button id="helpClose" type="button" class="icon-btn" aria-label="닫기">✕</button>
+  </div>
+  <div class="help-body">
+    <img src="assets/help-guide.png" alt="한눈에 보는 사용법 1·2·3·4" class="help-guide-img">
+    <ol class="help-steps">
+      <li><b>① 기본 설정</b>: 상단에서 게임 <b>모니터 · 해상도 · 현재 수역 · 닉네임</b>을 고르세요. (수역 이동 시 로딩 화면으로 자동 전환!)</li>
+      <li><b>② ▶ 감시 시작</b>: 누르고 평소처럼 낚시하면 <b>어종·무게·길이·은화·좌표</b>가 자동 기록됩니다. (잘못 읽힌 줄은 <b><code>✏️</code></b> 눌러 바로 수정!)</li>
+      <li><b>③ 지도 보기</b>: <b>내 조과(민트 ●) · 친구 조과(하늘 ●, 3일 유지) · 활성 포인트(주황 ◆)</b>를 한 지도에서 보고, 제목 오른쪽 <b>👑 1등</b>도 확인하세요.</li>
+      <li><b>④ 접속자 · 방</b>: <b><code>👥 접속 N명</code></b>에서 현재 켠 친구들을 보고, 필요하면 방 코드를 바꿀 수 있습니다.</li>
+    </ol>
+    <p class="help-privacy">🔒 게임 화면 스냅은 내 PC에만 저장되며, AI를 활용해 만든 무료 개인 툴입니다.</p>
+  </div>
+  <div class="modal-foot">
+    <button id="helpOk" type="button" class="btn pri">확인</button>
+  </div>
+</dialog>
+
+<!-- ================= 공유 방 ================= -->
+<dialog id="roomDlg" class="modal room-modal" aria-labelledby="roomTitle">
+  <div class="modal-head">
+    <div>
+      <h2 id="roomTitle">🌐 공유 방</h2>
+      <p class="sub">기본 방 <b>rf4-korea</b> 로 앱을 켜면 자동 연결되어 같은 방의 플레이어와 조과를 주고받습니다 · 방 코드를 바꾸면 친구끼리만 쓰는 비공개 방이 되고, 주소·방 코드를 비우고 저장하면 완전히 꺼집니다</p>
+    </div>
+    <button id="roomClose" type="button" class="icon-btn" aria-label="닫기">✕</button>
+  </div>
+  <div class="room-body">
+    <div class="set-grid">
+      <label class="set-field">
+        <b>🌐 릴레이 주소 (syncUrl)</b>
+        <input id="setSyncUrl" type="text" spellcheck="false" placeholder="https://rf4-room-sync.rf4logger.workers.dev" autocomplete="off">
+        <small class="muted">Cloudflare Worker 릴레이 주소 (http/https) · 기본값 https://rf4-room-sync.rf4logger.workers.dev</small>
+      </label>
+      <label class="set-field">
+        <b>🔑 방 코드 (roomCode)</b>
+        <input id="setRoomCode" type="text" maxlength="32" spellcheck="false" placeholder="기본값: rf4-korea (예: 내 친구 방 rf4-2026)" autocomplete="off">
+        <small class="muted">기본 방은 <b>rf4-korea</b> — 같은 주소·같은 방 코드를 쓰는 플레이어끼리 조과를 주고받습니다. 둘 다 비우고 저장하면 공유가 꺼지고 그 선택은 다음 실행에도 유지됩니다.</small>
+      </label>
+    </div>
+    <div class="set-block">
+      <b>🔄 동기화 상태</b>
+      <div id="roomStatus" class="room-status muted"></div>
+      <div class="set-file-row">
+        <button id="roomSyncNow" type="button" class="btn small">🔄 지금 동기화</button>
+        <button id="roomClear" type="button" class="btn small ghost danger">받은 조과 목록 비우기</button>
+      </div>
+    </div>
+    <div class="set-block">
+      <b>👥 현재 접속자 <span id="roomOnlineCount" class="muted"></span></b>
+      <div id="roomOnlineList" class="room-status muted"></div>
+    </div>
+    <div class="set-block">
+      <b>👥 다른 플레이어의 조과 <span id="roomCount" class="muted"></span></b>
+      <div id="roomList" class="room-list"></div>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <button id="roomSave" type="button" class="btn pri">저장하고 닫기</button>
+    <button id="roomCancel" type="button" class="btn ghost">닫기</button>
+  </div>
+</dialog>
+
+<!-- ================= 🖼 모니터 화면 보고 고르기 (v1.3.2) ================= -->
+<dialog id="monitorDlg" class="modal monitor-modal" aria-labelledby="monitorDlgTitle">
+  <div class="modal-head">
+    <div>
+      <h2 id="monitorDlgTitle">🖼 모니터 화면 보고 고르기</h2>
+      <p class="sub">모니터마다 지금 화면을 실제로 찍어 보여 줍니다 — 게임이 떠 있는 모니터 카드를 누르면 바로 캡처 대상이 됩니다</p>
+    </div>
+    <button id="monitorDlgClose" type="button" class="icon-btn" aria-label="닫기">✕</button>
+  </div>
+  <div class="monitor-body">
+    <div class="monitor-toolbar">
+      <button id="monitorRefresh" type="button" class="btn small pri">🔄 다시 찍기</button>
+      <span id="monitorDlgStatus" class="muted small-note" aria-live="polite"></span>
+    </div>
+    <div id="monitorGrid" class="monitor-grid" aria-live="polite"></div>
+    <p class="muted small-note monitor-note">🖼 미리보기는 이 PC 안에서만 만들어지고 어디에도 업로드되지 않습니다. 카드를 누르면 그 모니터를 바로 캡처합니다.</p>
+  </div>
+  <div class="modal-foot">
+    <button id="monitorDlgOk" type="button" class="btn ghost">닫기</button>
+  </div>
+</dialog>
+
+<!-- ================= v1.3.9 ✏️ 조과 직접 수정 ================= -->
+<dialog id="editCatchDlg" class="modal edit-catch-modal" aria-labelledby="editCatchTitle">
+  <div class="modal-head">
+    <div>
+      <h2 id="editCatchTitle">✏️ 조과 직접 수정</h2>
+      <p class="sub" id="editCatchSub"></p>
+    </div>
+    <button id="editCatchClose" type="button" class="icon-btn" aria-label="닫기">✕</button>
+  </div>
+  <div class="edit-catch-body">
+    <div class="edit-snap" id="editSnapWrap">
+      <img id="editSnapImg" alt="조과 스냅 미리보기">
+      <span class="edit-snap-cap">📷 스냅 미리보기 — 물고기 이름을 보고 직접 고치세요</span>
+    </div>
+    <div class="edit-fields">
+      <label class="set-field">
+        <b>🐟 어종 이름</b>
+        <input id="editFish" type="text" list="speciesList" maxlength="60" placeholder="예: 잉어 — 252종 어종 목록에서 자동완성" autocomplete="off" spellcheck="false">
+        <datalist id="speciesList"></datalist>
+        <small class="muted" id="editFishHint"></small>
+      </label>
+      <div class="edit-row2">
+        <label class="set-field">
+          <b>⚖ 무게 (g)</b>
+          <input id="editWeight" type="number" min="0" step="1" inputmode="numeric" placeholder="예: 1599">
+        </label>
+        <label class="set-field">
+          <b>📏 길이 (cm)</b>
+          <input id="editLength" type="number" min="0" step="0.1" inputmode="decimal" placeholder="예: 54">
+        </label>
+      </div>
+      <label class="set-field">
+        <b>🗺 수역</b>
+        <select id="editWaterbody"></select>
+      </label>
+      <p class="edit-alias-note" id="editAliasNote" hidden></p>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <button id="editCatchSave" type="button" class="btn pri">💾 저장</button>
+    <button id="editCatchCancel" type="button" class="btn ghost">취소</button>
+  </div>
+</dialog>
+
+<!-- ================= 확인 대화상자 ================= -->
+<dialog id="confirmDlg" class="modal confirm-modal" aria-labelledby="confirmTitle">
+  <div class="modal-head">
+    <h2 id="confirmTitle">확인</h2>
+  </div>
+  <div class="confirm-body"><p id="confirmMsg"></p></div>
+  <div class="modal-foot">
+    <button id="confirmOk" type="button" class="btn danger">확인</button>
+    <button id="confirmCancel" type="button" class="btn ghost">취소</button>
+  </div>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+<script src="app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,1202 @@
+# -*- coding: utf-8 -*-
+"""조과 창 감지 · 배지 찾기 · 타이트 크롭 엔진 (순수 픽셀 · Pillow).
+
+원본 웹앱(v2.0.4 app.js)의 detectCatchPopup / findCatchChips / computeClipBox /
+captureFromSource 를 파이썬 + Pillow 로 옮겨 C 속도(마스크·투영)로 돌게 했습니다.
+4K 화면의 버튼 영역(≈1944×281) 감지에 수 ms~수십 ms면 충분합니다.
+"""
+from __future__ import annotations
+
+import io
+import math
+import re
+
+from PIL import Image, ImageChops, ImageFilter
+
+from .regions import (
+    catch_button_region,
+    catch_top_band,
+    clamp,
+    pixel_rect,
+    preset_region,
+)
+
+_RUN_RE = re.compile(rb"[\x01]+(?:[\x00]{1,2}[\x01]+)*")
+_TBL = bytes([0] + [1] * 255)
+
+SNAP_MAX_WIDTH = 520
+SNAP_WEBP_QUALITY = 92
+
+
+class Frame:
+    """화면(프레임)의 일부 또는 전체 픽셀 버퍼.
+
+    `img` 는 화면의 (ox, oy) 픽셀 위치에서 시작하는 RGB 이미지이고,
+    W, H 는 전체 화면의 픽셀 크기다. 모든 좌표는 전체 화면 기준 픽셀.
+    """
+
+    __slots__ = ("img", "W", "H", "ox", "oy")
+
+    def __init__(self, img: Image.Image, W: int, H: int, ox: int = 0, oy: int = 0):
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        self.img = img
+        self.W = int(W)
+        self.H = int(H)
+        self.ox = int(ox)
+        self.oy = int(oy)
+
+    def covers(self, sx, sy, ex, ey) -> bool:
+        return (
+            sx >= self.ox and sy >= self.oy
+            and ex <= self.ox + self.img.width and ey <= self.oy + self.img.height
+        )
+
+    def crop(self, sx, sy, ex, ey):
+        """화면 픽셀 사각형 [sx,ex)×[sy,ey) → RGB 이미지 (버퍼 밖이면 None)."""
+        sx = max(self.ox, int(sx)); sy = max(self.oy, int(sy))
+        ex = min(self.ox + self.img.width, int(ex)); ey = min(self.oy + self.img.height, int(ey))
+        if ex - sx < 1 or ey - sy < 1:
+            return None
+        return self.img.crop((sx - self.ox, sy - self.oy, ex - self.ox, ey - self.oy))
+
+    def crop_norm(self, region):
+        sx, sy, sw, sh = pixel_rect(region, self.W, self.H)
+        return self.crop(sx, sy, sx + sw, sy + sh)
+
+
+# ---------------------------------------------------------------------------
+# 1) 조과 창 감지 (아래쪽 흰 테두리 버튼 두 개: 보관하기 · 풀어주기)
+# ---------------------------------------------------------------------------
+
+def _white_mask(img: Image.Image) -> Image.Image:
+    """밝은 흰 픽셀(min > 185, max-min < 50) 마스크 (L, 0/255)."""
+    r, g, b = img.split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    diff = ImageChops.subtract(mx, mn)
+    m1 = mn.point(lambda v: 255 if v > 185 else 0)
+    m2 = diff.point(lambda v: 255 if v < 50 else 0)
+    return ImageChops.darker(m1, m2)
+
+
+def _row_counts(mask: Image.Image):
+    """각 행의 마스크 픽셀 수(근사) — BOX 축소 평균에서 환산."""
+    w, h = mask.size
+    if w < 1 or h < 1:
+        return []
+    avg = mask.resize((1, h), Image.BOX).tobytes()
+    return [round(v * w / 255.0, 1) for v in avg]
+
+
+def _col_counts(mask: Image.Image):
+    w, h = mask.size
+    if w < 1 or h < 1:
+        return []
+    avg = mask.resize((w, 1), Image.BOX).tobytes()
+    return [round(v * h / 255.0, 1) for v in avg]
+
+
+def _runs_in_row(mask: Image.Image, y: int):
+    w = mask.width
+    row = mask.crop((0, y, w, y + 1)).tobytes().translate(_TBL)
+    return [(m.start(), m.end()) for m in _RUN_RE.finditer(row)]
+
+
+def _detect_probe(probe_img: Image.Image, W: int, H: int) -> bool:
+    """probe(화면 가운데 대칭 버튼 영역)에서 조과 창 여부를 판정."""
+    cw, ch = probe_img.size
+    if cw < 60 or ch < 30:
+        return False
+    mask = _white_mask(probe_img)
+    min_l = 0.09 * H
+    tol = max(3.0, 0.008 * H)
+    t = max(1, round(H / 700.0))
+
+    rowc = _row_counts(mask)
+    cand_rows = [y for y, c in enumerate(rowc) if c >= min_l * 0.85]
+    if len(cand_rows) < 2:
+        return False
+    runs = []
+    for y in cand_rows:
+        for a, b in _runs_in_row(mask, y):
+            if b - a >= min_l:
+                runs.append({"y": y, "a": a, "b": b})
+    if len(runs) < 4:
+        return False
+
+    def col_w(x: float, ya: float, yb: float) -> float:
+        y0 = max(0, int(math.ceil(ya)))
+        y1 = min(ch - 1, int(yb))
+        if y1 < y0:
+            return 0.0
+        x0 = max(0, int(round(x)) - t)
+        x1 = min(cw, int(round(x)) + t + 1)
+        if x1 <= x0:
+            return 0.0
+        strip = mask.crop((x0, y0, x1, y1 + 1))
+        avgs = strip.resize((1, y1 - y0 + 1), Image.BOX).tobytes()
+        hits = sum(1 for v in avgs if v > 0)
+        return hits / (y1 - y0 + 1)
+
+    def interior_dark(L: float, R: float, T: float, B: float) -> bool:
+        w = R - L
+        h = B - T
+        if w < 4 or h < 4:
+            return False
+        x0 = int(L + w * 0.08); x1 = int(math.ceil(R - w * 0.08))
+        y0 = int(T + h * 0.20); y1 = int(math.ceil(T + h * 0.85))
+        x0 = clamp(x0, 0, cw - 1); x1 = clamp(x1, x0 + 1, cw)
+        y0 = clamp(y0, 0, ch - 1); y1 = clamp(y1, y0 + 1, ch)
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            return False
+        sm = probe_img.crop((x0, y0, x1, y1)).resize((24, 12), Image.BOX)
+        px = list(sm.getdata())
+        total = 0.0
+        bright = 0
+        for r, g, b in px:
+            lum = (r + g + b) / 3.0
+            total += lum
+            if lum >= 160:
+                bright += 1
+        n = len(px)
+        return n > 0 and (total / n) < 115 and (bright / n) < 0.35
+
+    rects = []
+    for i in range(len(runs)):
+        A = runs[i]
+        for k in range(i + 1, len(runs)):
+            B = runs[k]
+            dy = B["y"] - A["y"]
+            if dy < 0.03 * H:
+                continue
+            if dy > 0.095 * H:
+                break
+            if abs(A["a"] - B["a"]) > tol or abs(A["b"] - B["b"]) > tol:
+                continue
+            L = (A["a"] + B["a"]) / 2.0
+            R = (A["b"] + B["b"]) / 2.0
+            ratio = (R - L) / dy
+            if ratio < 2.0 or ratio > 6.5:
+                continue
+            ya = A["y"] + dy * 0.15
+            yb = A["y"] + dy * 0.85
+            if col_w(L, ya, yb) < 0.65 or col_w(R, ya, yb) < 0.65:
+                continue
+            yi = int(round(A["y"] + dy * 0.2))
+            ins = 0
+            n = 0
+            x = L + (R - L) * 0.08
+            while x < R - (R - L) * 0.08:
+                n += 1
+                xi = int(round(x))
+                if 0 <= yi < ch and 0 <= xi < cw and mask.getpixel((xi, yi)) > 0:
+                    ins += 1
+                x += (R - L) / 30.0
+            if n and ins / n >= 0.5:
+                continue
+            if not interior_dark(L, R, A["y"], B["y"]):
+                continue
+            rects.append({"L": L, "R": R, "T": A["y"], "B": B["y"]})
+
+    # probe 영역은 화면 가운데를 중심으로 좌우 대칭(catch_button_region)이므로 로컬 중심 = cw/2
+    mid = cw / 2.0
+    for l in rects:
+        if l["R"] > mid + tol:
+            continue
+        for r in rects:
+            if r["L"] < mid - tol:
+                continue
+            hl = l["B"] - l["T"]
+            hr = r["B"] - r["T"]
+            wl = l["R"] - l["L"]
+            wr = r["R"] - r["L"]
+            if (
+                abs(l["T"] - r["T"]) < tol * 1.5
+                and abs(hl - hr) < hl * 0.15
+                and abs(wl - wr) < wl * 0.15
+                and abs((mid - l["R"]) - (r["L"] - mid)) < 0.03 * H + tol
+            ):
+                return True
+    return False
+
+
+def detect_catch_popup(frame: Frame) -> bool:
+    """전체 화면(또는 버튼 영역을 포함하는 프레임)에서 조과 창이 떠 있는지."""
+    reg = catch_button_region(frame.W, frame.H)
+    sx, sy, sw, sh = pixel_rect(reg, frame.W, frame.H)
+    if sw < 60 or sh < 30:
+        return False
+    probe = frame.crop(sx, sy, sx + sw, sy + sh)
+    if probe is None:
+        # 프레임(위쪽 띠)이 버튼 영역을 담고 있지 않으면 감지 불가
+        return False
+    return _detect_probe(probe, frame.W, frame.H)
+
+
+# ---------------------------------------------------------------------------
+# 2) 조과 내용 지문(서명) — 같은 창/새 물고기 구분
+# ---------------------------------------------------------------------------
+
+def catch_signature(frame: Frame, sig_w: int = 48):
+    W, H = frame.W, frame.H
+    half_w = min(0.48, 0.45 * H / W)
+    reg = {"x0": 0.5 - half_w, "y0": 0.01, "x1": 0.5 + half_w, "y1": 0.31}
+    sx, sy, sw, sh = pixel_rect(reg, W, H)
+    crop = frame.crop(sx, sy, sx + sw, sy + sh)
+    if crop is None or sw < 2 or sh < 2:
+        return None
+    dh = max(4, round(sh / sw * sig_w))
+    g = crop.convert("L").resize((sig_w, dh), Image.BILINEAR)
+    return g.tobytes()
+
+
+def sig_diff(a, b) -> float:
+    if not a or not b or len(a) != len(b):
+        return 255.0
+    total = sum(abs(x - y) for x, y in zip(a, b))
+    return total / len(a)
+
+
+def region_signature(img: Image.Image, sig_w: int = 56):
+    """HUD 영역 작은 그림의 밝기 서명(bytes) — HUD가 바뀌었는지 빠르게 비교용."""
+    if img is None or img.width < 2 or img.height < 2:
+        return None
+    g = img.convert("L")
+    w, h = g.size
+    dh = max(4, round(h / w * sig_w))
+    return g.resize((sig_w, dh), Image.BOX).tobytes()
+
+
+def region_has_visual_text(img: Image.Image, sig_w: int = 56) -> bool:
+    """HUD 영역에 글자가 보이는지(밝기 대비가 있는지) 빠르게 판별한다 (v1.4.0 regionHasVisualText).
+
+    실제 RF4 조과 창(F12 스샷)에서는 조과 창 배경이 HUD 를 완전히 덮어 HUD 영역이
+    거의 단색이 된다. 그런 영역은 OCR 을 돌려도 글자가 없으므로 OCR 전에 건너뛴다.
+    """
+    if img is None or img.width < 4 or img.height < 4:
+        return False
+    sig = region_signature(img, sig_w)
+    if not sig:
+        return False
+    mn, mx = min(sig), max(sig)
+    if mx - mn < 20:
+        return False
+    mean = sum(sig) / len(sig)
+    dev = sum(1 for v in sig if abs(v - mean) > 15)
+    return dev >= max(3, len(sig) * 0.005)
+
+
+HUD_WHITE_LUMA = 210   # HUD 좌표 흰 글씨 최소 밝기 (0~255)
+HUD_WHITE_SAT = 45     # HUD 좌표 흰 글씨 최대 채도 (max-min)
+
+
+def hud_ocr_image(img: Image.Image, target_h: int = 200) -> Image.Image:
+    """HUD 좌표 영역 → ‘순수 밝은 무채색 흰 글씨’ 이진화 OCR 이미지 (v1.2.1, 1차 패스).
+
+    RF4 HUD 좌표는 반투명 상자 없이 물결·나무·나침반 양피지(밝은 ~170-190) 위에
+    흰 글씨로 떠 있다. 밝은 배경이 뒤에 깔리면 밝기 스트레치만으로는 글씨가 배경에
+    묻혀 끝자리(114:114 → 114:11)가 잘린다. 그래서 밝고 채도가 낮은 픽셀
+    (luma >= 210, sat <= 45)만 검은 글씨로 남기고 나머지(양피지·집·깃발·그림자)는
+    모두 순백으로 지운다. 사방에 32px 여백을 둬 Windows.Media.Ocr 이 오른쪽 끝
+    자리 수(예: 114:114 의 마지막 4)를 흘리지 않게 한다.
+    (밝은 글씨가 아니거나 아무것도 못 읽으면 hud_stretch_ocr_image() 폴백)
+    """
+    w, h = img.size
+    if w < 2 or h < 2:
+        return img
+    scale = target_h / float(h)
+    scale = min(5.0, max(2.0, scale))
+    nw, nh = max(16, round(w * scale)), max(12, round(h * scale))
+    if nw > 1500:
+        f = 1500.0 / nw
+        nw, nh = 1500, max(12, round(nh * f))
+    rgb = img.convert("RGB").resize((nw, nh), Image.LANCZOS)
+    gray = rgb.convert("L")
+    r, g, b = rgb.split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    sat = ImageChops.subtract(mx, mn)
+    m_bright = gray.point(lambda v: 255 if v >= HUD_WHITE_LUMA else 0)
+    m_neutral = sat.point(lambda v: 255 if v <= HUD_WHITE_SAT else 0)
+    text_m = ImageChops.darker(m_bright, m_neutral)
+    bw = text_m.point(lambda v: 0 if v > 0 else 255)   # 글씨=검정, 바탕=흰색
+    # 1픽셀짜리 밝은 반짝임(양피지·물결) 잡티를 지워 글씨만 깔끔하게 남긴다.
+    bw = bw.filter(ImageFilter.MedianFilter(3))
+    pad = OCR_PAD
+    canvas = Image.new("L", (nw + pad * 2, nh + pad * 2), 255)
+    canvas.paste(bw, (pad, pad))
+    return canvas.convert("RGB")
+
+
+def hud_stretch_ocr_image(img: Image.Image) -> Image.Image:
+    """HUD 좌표 영역을 밝기 2%~98% 스트레치 + 조건부 반전으로 키운 OCR 이미지 (2차 폴백).
+
+    v1.1.1 의 hud_ocr_image 본문 그대로다. hud_ocr_image() 의 순수 흰 글씨 이진화에서
+    좌표를 못 읽거나 잘림이 의심될 때만 한 번 더 돌린다.
+    """
+    w, h = img.size
+    if w < 2 or h < 2:
+        return img
+    scale = max(2.0, min(5.0, 96.0 / float(h)))
+    nw, nh = max(16, round(w * scale)), max(12, round(h * scale))
+    if nw > 1500:
+        f = 1500.0 / nw
+        nw, nh = 1500, max(12, round(nh * f))
+    rgb = img.convert("RGB").resize((nw, nh), Image.LANCZOS)
+    gray = rgb.convert("L")
+    hist = gray.histogram()
+    total = sum(hist) or 1
+    lo, hi = 0, 255
+    acc = 0
+    for i, c in enumerate(hist):
+        acc += c
+        if acc >= total * 0.02:
+            lo = i
+            break
+    acc = 0
+    for i, c in enumerate(hist):
+        acc += c
+        if acc >= total * 0.98:
+            hi = i
+            break
+    if hi - lo < 35:
+        lo, hi = 0, 255
+    mean = sum(i * c for i, c in enumerate(hist)) / total
+    invert = mean < 132
+    rng = max(1, hi - lo)
+    lut = []
+    for v in range(256):
+        x = (v - lo) / rng
+        x = 0.0 if x < 0 else 1.0 if x > 1 else x
+        out = int(x * 255 + 0.5)
+        if invert:
+            out = 255 - out
+        lut.append(out)
+    bw = gray.point(lut)
+    pad = 32
+    canvas = Image.new("L", (nw + pad * 2, nh + pad * 2), 255)
+    canvas.paste(bw, (pad, pad))
+    return canvas.convert("RGB")
+
+
+# ---------------------------------------------------------------------------
+# 3) 무게·길이 배지 찾기 (어둡고 채도 낮은 회색 상자)
+# ---------------------------------------------------------------------------
+
+def find_catch_chips(frame: Frame):
+    W, H = frame.W, frame.H
+    x0 = max(0, int(math.floor(W / 2 - 0.42 * H)))
+    x1 = min(W, int(math.ceil(W / 2 + 0.42 * H)))
+    y0 = int(math.floor(0.07 * H))
+    y1 = min(H, int(math.ceil(0.30 * H)))
+    w, h = x1 - x0, y1 - y0
+    if w < 40 or h < 20:
+        return []
+    crop = frame.crop(x0, y0, x1, y1)
+    if crop is None or crop.width < w * 0.5:
+        return []
+    w, h = crop.width, crop.height
+
+    # chip 마스크: max-min < 18  and  36 < avg < 140
+    r, g, b = crop.split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    diff = ImageChops.subtract(mx, mn)
+    m_diff = diff.point(lambda v: 255 if v < 18 else 0)
+    r3 = r.point(lambda v: v // 3)
+    g3 = g.point(lambda v: v // 3)
+    b3 = b.point(lambda v: v // 3)
+    avg3 = ImageChops.add(ImageChops.add(r3, g3), b3)  # ≈ (r+g+b)/3, 0..255
+    m_avg = avg3.point(lambda v: 255 if 36 < v < 140 else 0)
+    m = ImageChops.darker(m_diff, m_avg)
+
+    th = max(2, round(0.006 * H))
+    if h <= 2 * th + 2:
+        return []
+
+    # 3-row intersection (y-th, y, y+th)
+    a = ImageChops.multiply(m.crop((0, 0, w, h - th)), m.crop((0, th, w, h)))
+    bmat = ImageChops.multiply(a.crop((0, 0, w, h - 2 * th)), m.crop((0, 2 * th, w, h)))
+    hh = bmat.height
+    avg_rows = bmat.resize((1, hh), Image.BOX).tobytes()
+    counts = [v * w / 255.0 for v in avg_rows]  # index i ↔ y = i + th
+
+    # 후보 행 구간: 배지 행 위에 타임라인·수평선·물결 같은 회색 띠가 겹치면
+    # 행 카운트 최대값이 그쪽(예: y≈0.21H 타임라인)으로 쏠려 진짜 배지 행을
+    # 놓친다. 카운트가 충분한(>=0.04H) 모든 연속 구간을 후보로 두고, 회색
+    # 배지 2개 이상이 나란히 잡히는 구간을 쓴다.
+    min_cnt = 0.04 * H
+    groups = []
+    for i, c in enumerate(counts):
+        if c >= min_cnt:
+            if groups and i - groups[-1][-1] <= 2:
+                groups[-1].append(i)
+            else:
+                groups.append([i])
+    if not groups:
+        return []
+    groups.sort(key=lambda g: -max(counts[i] for i in g))
+
+    # 근처 ±0.022H 에서 단일 행 카운트 최대로 미세 보정할 때 쓰는 행별 카운트
+    full_rows = [v * w / 255.0 for v in m.resize((1, h), Image.BOX).tobytes()]
+
+    def chips_at(by):
+        r0 = max(0, by - round(0.022 * H))
+        r1 = min(h - 1, by + round(0.022 * H))
+        bb = max(range(r0, r1 + 1), key=lambda y: full_rows[y])
+        runs = []
+        for st, en in _runs_in_row(m, bb):
+            length = en - st
+            if 0.03 * H < length < 0.3 * H:
+                runs.append((st, en))
+        out = []
+        for a_, b_ in runs:
+            mid = min(b_ - 2, a_ + 3)
+            if mid < 0 or mid >= w:
+                continue
+            t = bb
+            while t > 0 and m.getpixel((mid, t - 1)) > 0:
+                t -= 1
+            bt = bb
+            while bt < h - 1 and m.getpixel((mid, bt + 1)) > 0:
+                bt += 1
+            ch = bt - t + 1
+            if 0.015 * H < ch < 0.06 * H:
+                out.append({
+                    "x0": (x0 + a_) / W,
+                    "x1": (x0 + b_) / W,
+                    "y0": (y0 + t) / H,
+                    "y1": (y0 + bt + 1) / H,
+                    "chH": ch,
+                })
+        return out
+
+    for g in groups:
+        bi = max(g, key=lambda i: counts[i])
+        chips = chips_at(bi + th)
+        if len(chips) < 2:
+            continue
+        # 같은 줄에 나란히 놓인 배지 2개 이상만 인정 (나무·물결 속 우연한 회색 조각 차단)
+        row_best = []
+        for c0 in chips:
+            same = [c1 for c1 in chips if abs(c1["y0"] - c0["y0"]) <= 0.010]
+            if len(same) > len(row_best):
+                row_best = same
+        if len(row_best) >= 2:
+            row_best.sort(key=lambda c: c["x0"])
+            return row_best
+    return []
+
+
+def catch_name_box_from_chips(W: int, H: int, chips, span=None):
+    """배지 줄 위쪽의 어종 이름 글씨를 찾을 검색 상자(정규화 좌표).
+
+    span=(px0, px1) 로 색깔 배지까지 포함한 배지 줄 전체 범위를 넘기면 그 중앙을
+    기준으로 좌우를 더 넓게 잡는다 — 제목은 배지 줄보다 넓을 수 있고(밤 송어:
+    제목 420px vs 회색 배지 391px) 회색 배지만 기준으로 하면 오른쪽 글자가 잘린다.
+    """
+    if not chips:
+        return None
+    top = min(c["y0"] for c in chips)
+    row = [c for c in chips if abs(c["y0"] - top) < 0.02][:4]
+    use = row if row else chips[:2]
+    k = use[0]
+    ch_h_norm = k["chH"] / H
+    bx0 = min(c["x0"] for c in use) * W
+    bx1 = max(c["x1"] for c in use) * W
+    if span is not None:
+        bx0 = min(bx0, float(span[0]))
+        bx1 = max(bx1, float(span[1]))
+    cx = (bx0 + bx1) / 2.0
+    half = max(9 * ch_h_norm * H, 0.2 * H, (bx1 - bx0) * 0.85)
+    return {
+        "x0": max(0.0, (cx - half) / W),
+        "y0": max(0.0, top - 3.0 * ch_h_norm),
+        "x1": min(1.0, (cx + half) / W),
+        "y1": max(0.01, top - 0.12 * ch_h_norm),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 4) 이름 칸의 밝은 흰 글씨 범위
+# ---------------------------------------------------------------------------
+
+def find_bright_text_box(frame: Frame, rx0, ry0, rx1, ry1):
+    W, H = frame.W, frame.H
+    x0 = clamp(int(math.floor(rx0)), 0, W - 1)
+    y0 = clamp(int(math.floor(ry0)), 0, H - 1)
+    x1 = clamp(int(math.ceil(rx1)), x0 + 2, W)
+    y1 = clamp(int(math.ceil(ry1)), y0 + 2, H)
+    w, h = x1 - x0, y1 - y0
+    if w < 4 or h < 4:
+        return None
+    step = max(1, round(max(w, h) / 420.0))
+    sw = max(2, round(w / step))
+    sh = max(2, round(h / step))
+    crop = frame.crop(x0, y0, x1, y1)
+    if crop is None:
+        return None
+    sm = crop.resize((sw, sh), Image.BILINEAR)
+    r, g, b = sm.split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    diff = ImageChops.subtract(mx, mn)
+    m1 = mn.point(lambda v: 255 if v >= 135 else 0)
+    m2 = diff.point(lambda v: 255 if v <= 70 else 0)
+    mask = ImageChops.darker(m1, m2)
+    total = sum(mask.resize((1, sh), Image.BOX).tobytes()) / 255.0 * sw
+    if total < 10:
+        return None
+    col_avg = mask.resize((sw, 1), Image.BOX).tobytes()
+    row_avg = mask.resize((1, sh), Image.BOX).tobytes()
+    col_cnt = [v * sh / 255.0 for v in col_avg]
+    row_cnt = [v * sw / 255.0 for v in row_avg]
+    need = max(2, round(min(sw, sh) * 0.025))
+    thresh_c = min(need, 2) - 0.6
+    a = b = -1
+    for x in range(sw):
+        if col_cnt[x] >= thresh_c:
+            if a < 0:
+                a = x
+            b = x
+    t = bt = -1
+    for y in range(sh):
+        if row_cnt[y] >= thresh_c:
+            if t < 0:
+                t = y
+            bt = y
+    if a < 0 or t < 0:
+        return None
+    if (b - a + 1) < sw * 0.04 or (bt - t + 1) < sh * 0.10:
+        return None
+    return {
+        "x0": x0 + a * step,
+        "x1": x0 + (b + 1) * step,
+        "y0": y0 + t * step,
+        "y1": y0 + (bt + 1) * step,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5) 배지 옆 색깔 배지 (예: 초록색 ‘✔ 가치 있음’)
+# ---------------------------------------------------------------------------
+
+def find_colored_badge_box(frame: Frame, W: int, H: int, ux0, ux1, uy0, uy1, chH):
+    band_top = int(clamp(math.floor(uy0 - chH * 0.35), 0, H - 1))
+    band_bot = int(clamp(math.ceil(uy1 + chH * 0.35), band_top + 2, H))
+    sx0 = int(clamp(math.floor(max(0, ux0 - chH * 5)), 0, W - 2))
+    sx1 = int(clamp(math.ceil(min(W, ux1 + chH * 24)), sx0 + 2, W))
+    w, h = sx1 - sx0, band_bot - band_top
+    if w < 10 or h < 4:
+        return None
+    crop = frame.crop(sx0, band_top, sx1, band_bot)
+    if crop is None:
+        return None
+    w, h = crop.width, crop.height
+    r, g, b = crop.split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    diff = ImageChops.subtract(mx, mn)
+    m_diff = diff.point(lambda v: 255 if v > 40 else 0)
+    lum = crop.convert("L")
+    m_lum = lum.point(lambda v: 255 if v > 70 else 0)
+    colored = ImageChops.darker(m_diff, m_lum)
+
+    col_cnt = [v * h / 255.0 for v in colored.resize((w, 1), Image.BOX).tobytes()]
+    min_cols = max(2, round(h * 0.12)) - 0.6
+    runs = []
+    run_start = -1
+    for x in range(w + 1):
+        on = x < w and col_cnt[x] >= min_cols
+        if on:
+            if run_start < 0:
+                run_start = x
+        elif run_start >= 0:
+            if x - run_start >= chH * 0.6:
+                runs.append((run_start, x))
+            run_start = -1
+    if not runs:
+        return None
+    # 회색 배지 옆에 붙은 색깔 배지를 씨앗으로 잡고, 바로 옆에 이어 붙은 색깔
+    # 배지들(예: ✔ 가치 있음 + ◆ 희귀 어종 — 4배지 배열)까지 모두 합친다.
+    attach_gap = chH * 1.2
+    chain_gap = chH * 0.8
+    seed = None
+    best_gap = float("inf")
+    for idx, (a_, b_) in enumerate(runs):
+        gx0, gx1 = sx0 + a_, sx0 + b_
+        gap = gx0 - ux1 if gx0 > ux1 else (ux0 - gx1 if gx1 < ux0 else 0)
+        if gap < attach_gap and gap < best_gap:
+            best_gap = gap
+            seed = idx
+    if seed is None:
+        return None
+    lo = hi = seed
+    while lo > 0 and (runs[lo][0] - runs[lo - 1][1]) <= chain_gap:
+        lo -= 1
+    while hi < len(runs) - 1 and (runs[hi + 1][0] - runs[hi][1]) <= chain_gap:
+        hi += 1
+    a_ = runs[lo][0]
+    b_ = runs[hi][1]
+    sub = colored.crop((a_, 0, b_, h))
+    row_avg = sub.resize((1, h), Image.BOX).tobytes()
+    row_cnt = [v * (b_ - a_) / 255.0 for v in row_avg]
+    need_rows = max(2, (b_ - a_) * 0.08) - 0.6
+    t = bt = -1
+    for y in range(h):
+        if row_cnt[y] >= need_rows:
+            if t < 0:
+                t = y
+            bt = y
+    if t < 0 or (bt - t + 1) < chH * 0.5:
+        return None
+    return {
+        "x0": sx0 + a_,
+        "x1": sx0 + b_,
+        "y0": band_top + t,
+        "y1": band_top + bt + 1,
+        "count": hi - lo + 1,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6) 클립 크롭 영역 계산 + 자르기
+# ---------------------------------------------------------------------------
+
+def compute_clip_box(frame: Frame, region_override=None, pre_chips=None):
+    """조과 스냅으로 잘라낼 영역(화면 픽셀) 계산.
+
+    1) 무게·길이 배지를 찾으면 → 이름 글씨 + 배지(가치 있음 등 포함) 꼭 맞게 + 여백
+    2) 못 찾으면 → 조과 팝업 영역(프리셋/직접 맞춤) 그대로
+    """
+    W, H = frame.W, frame.H
+    region = region_override or preset_region("1920x1080")
+    rr = pixel_rect(region, W, H)
+    if pre_chips is not None:
+        chips = list(pre_chips)
+    else:
+        try:
+            chips = find_catch_chips(frame)
+        except Exception:
+            chips = []
+    if not chips:
+        return {"sx": rr[0], "sy": rr[1], "sw": rr[2], "sh": rr[3], "chips": 0, "tight": False}
+    top = min(c["y0"] for c in chips)
+    row = [c for c in chips if abs(c["y0"] - top) < 0.02][:6]
+    use = row if row else chips[:3]
+    cx0 = min(c["x0"] for c in use) * W
+    cx1 = max(c["x1"] for c in use) * W
+    cy0 = min(c["y0"] for c in use) * H
+    cy1 = max(c["y1"] for c in use) * H
+    ch_h = use[0].get("chH") or (cy1 - cy0)
+    badge_count = len(use)
+    col = None
+    try:
+        # findColoredBadgeBox 는 화면 픽셀 좌표를 받는다 (ux0..uy1 픽셀)
+        col = find_colored_badge_box(frame, W, H, cx0, cx1, cy0, cy1, ch_h)
+    except Exception:
+        col = None
+    if col:
+        cx0 = min(cx0, col["x0"]); cx1 = max(cx1, col["x1"])
+        cy0 = min(cy0, col["y0"]); cy1 = max(cy1, col["y1"])
+        badge_count += int(col.get("count") or 1)
+    nb = catch_name_box_from_chips(W, H, chips, (cx0, cx1))
+    nx0 = nb["x0"] * W; nx1 = nb["x1"] * W
+    ny0 = nb["y0"] * H; ny1 = nb["y1"] * H
+    tb = None
+    try:
+        tb = find_bright_text_box(frame, nx0, ny0, nx1, ny1)
+    except Exception:
+        tb = None
+    if tb:
+        nx0, nx1, ny0, ny1 = tb["x0"], tb["x1"], tb["y0"], tb["y1"]
+    else:
+        cxm = (cx0 + cx1) / 2.0
+        hw = max((cx1 - cx0) * 0.6, ch_h * 2.5)
+        nx0 = cxm - hw; nx1 = cxm + hw
+        ny0 = cy0 - 2.8 * ch_h; ny1 = cy0 - 0.15 * ch_h
+    pad = clamp(round(0.010 * H), 10, 20)
+    x0 = math.floor(min(nx0, cx0) - pad)
+    y0 = math.floor(min(ny0, cy0) - pad)
+    x1 = math.ceil(max(nx1, cx1) + pad)
+    y1 = math.ceil(max(ny1, cy1) + pad)
+    x0 = clamp(x0, 0, W - 4); y0 = clamp(y0, 0, H - 4)
+    x1 = clamp(x1, x0 + 4, W); y1 = clamp(y1, y0 + 4, H)
+    return {"sx": x0, "sy": y0, "sw": x1 - x0, "sh": y1 - y0, "chips": badge_count, "tight": True}
+
+
+def crop_clip_image(frame: Frame, box, max_width: int = SNAP_MAX_WIDTH):
+    """box 영역을 잘라 최대 520px 폭으로 줄인 RGB 이미지."""
+    img = frame.crop(box["sx"], box["sy"], box["sx"] + box["sw"], box["sy"] + box["sh"])
+    if img is None:
+        return None
+    sw, sh = img.size
+    scale = min(1.0, max_width / float(sw))
+    if scale < 1.0:
+        dw = max(1, round(sw * scale))
+        dh = max(1, round(sh * scale))
+        img = img.resize((dw, dh), Image.LANCZOS)
+    return img
+
+
+def encode_clip(img: Image.Image, quality: int = SNAP_WEBP_QUALITY):
+    """저장용 클립 이미지 → (bytes, 확장자). WebP 우선, 실패하면 PNG."""
+    buf = io.BytesIO()
+    try:
+        img.save(buf, format="WEBP", quality=quality, method=4)
+        return buf.getvalue(), ".webp"
+    except Exception:
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        return buf.getvalue(), ".png"
+
+
+def crop_clip_full(frame: Frame, box, max_width: int = SNAP_MAX_WIDTH):
+    """원본 해상도 크롭 이미지(OCR 용)와 520px 저장용 크롭을 함께 반환."""
+    full = frame.crop(box["sx"], box["sy"], box["sx"] + box["sw"], box["sy"] + box["sh"])
+    if full is None:
+        return None, None
+    sw, sh = full.size
+    scale = min(1.0, max_width / float(sw))
+    if scale < 1.0:
+        small = full.resize((max(1, round(sw * scale)), max(1, round(sh * scale))), Image.LANCZOS)
+    else:
+        small = full.copy()
+    return full, small
+
+
+# ---------------------------------------------------------------------------
+# 7) OCR용 이미지 전처리 (흰 글씨 강조 · 이진화)
+# ---------------------------------------------------------------------------
+
+def _otsu_threshold(gray: Image.Image, min_thr: int = 110) -> int:
+    hist = gray.histogram()
+    total = sum(hist)
+    if total == 0:
+        return 128
+    sum_all = sum(i * h for i, h in enumerate(hist))
+    w_b = 0
+    s_b = 0
+    best = 0
+    thr = 128
+    for t in range(256):
+        w_b += hist[t]
+        if w_b == 0:
+            continue
+        w_f = total - w_b
+        if w_f == 0:
+            break
+        s_b += t * hist[t]
+        m_b = s_b / w_b
+        m_f = (sum_all - s_b) / w_f
+        bt = w_b * w_f * (m_b - m_f) * (m_b - m_f)
+        if bt > best:
+            best = bt
+            thr = t
+    return max(thr, min_thr)
+
+
+OCR_PAD = 32  # OCR 이미지 사방 여백 최소값(px) — Windows.Media.Ocr 이 가장자리 글씨를 흘리지 않게
+
+
+def white_text_image(img: Image.Image, target_h: int = 200) -> Image.Image:
+    """어두운 배경 위 밝은 글씨 → 흰 바탕 + 검은 글씨 (OCR 용) 이진화 이미지."""
+    w, h = img.size
+    if w < 4 or h < 4:
+        return img
+    scale = target_h / float(h)
+    scale = min(4.0, max(0.5, scale))
+    cw, ch = max(16, round(w * scale)), max(12, round(h * scale))
+    # 너무 넓어지면(WinRT OCR 최대 변 2600 안전 — 여백 포함) 폭 제한
+    if cw > 2200:
+        f = 2200 / cw
+        cw, ch = 2200, max(12, round(ch * f))
+    pad = max(OCR_PAD, round(ch * 0.35))
+    rgb = img.resize((cw, ch), Image.LANCZOS)
+    gray = rgb.convert("L")
+    thr = _otsu_threshold(gray, 110)
+    # 밝고 무채색인 글씨(흰 제목·회색 배지의 흰 글씨·색깔 배지 안의 흰 글씨)만 검정
+    # 글씨로 남긴다. 초록·보라 색깔 배지의 바탕은 채도가 높아 흰 바탕(배경)이 된다
+    # — 예전에는 색깔 배지가 통째로 검은 덩어리로 남아 OCR을 방해했다.
+    r, g, b = rgb.split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    sat = ImageChops.subtract(mx, mn)
+    m_bright = gray.point(lambda v: 255 if v > thr else 0)
+    m_neutral = sat.point(lambda v: 255 if v <= 60 else 0)
+    text_m = ImageChops.darker(m_bright, m_neutral)
+    bw = text_m.point(lambda v: 0 if v > 0 else 255)
+    canvas = Image.new("L", (cw + pad * 2, ch + pad * 2), 255)
+    canvas.paste(bw, (pad, pad))
+    return canvas.convert("RGB")
+
+
+def _edge_bg_color(img: Image.Image):
+    """클립 가장자리(배경) 색 — OCR 여백을 클립 배경과 이어지게 채운다."""
+    w, h = img.size
+    if w < 2 or h < 2:
+        return (10, 18, 24)
+    try:
+        row = img.crop((0, 0, w, 1)).getdata()
+        px = sorted(row, key=lambda c: c[0] + c[1] + c[2])
+        return px[len(px) // 2]
+    except Exception:
+        return (10, 18, 24)
+
+
+def color_ocr_image(img: Image.Image, target_h: int = 220) -> Image.Image:
+    """원본 색상 클립을 OCR 읽기 좋게 키우고 사방에 깨끗한 여백을 두른 이미지."""
+    w, h = img.size
+    scale = target_h / float(h) if h else 1.0
+    scale = min(3.5, max(1.0, scale))
+    nw, nh = max(16, round(w * scale)), max(12, round(h * scale))
+    # 너무 넓어지면(WinRT OCR 최대 변 2600 안전 — 여백 포함) 제한
+    if nw > 2200:
+        f = 2200 / nw
+        nw, nh = 2200, max(12, round(nh * f))
+    out = img.resize((nw, nh), Image.LANCZOS)
+    # Windows.Media.Ocr 은 글자가 이미지 가장자리에 붙으면 첫/끝 글자를 흘린다.
+    # 이름·배지 둘레에 넉넉한 여백(높이의 ~22%, 최소 32px)을 둔다.
+    pad = max(OCR_PAD, round(nh * 0.22))
+    bg = Image.new("RGB", (nw + pad * 2, nh + pad * 2), _edge_bg_color(out))
+    bg.paste(out, (pad, pad))
+    return bg
+
+
+def name_ocr_image(clip_full: Image.Image, target_h: int = 200) -> Image.Image:
+    """어종 이름 줄만 따로 잘라 사방 32px 여백을 둔 전용 OCR 이미지.
+
+    Windows.Media.Ocr 은 큰 어종 이름 아래에 작은 배지·숫자 글씨가 섞여 있으면
+    (게다가 이름이 위쪽 가장자리에 붙어 있으면) 배지 숫자만 읽고 이름 줄을
+    통째로 건너뛰는 경우가 있다. 그래서 클립 위쪽 ~55%(이름이 있는 줄)만 잘라
+    이름만 크게 보이게 하고, 흑백 이진화 + 넉넉한 여백으로 한 번 더 읽힌다.
+    """
+    w, h = clip_full.size
+    cut = max(8, min(h, int(round(h * 0.55))))
+    top = clip_full.crop((0, 0, w, cut))
+    # white_text_image 가 사방에 max(OCR_PAD=32px, 높이의 ~35%) 여백을 둔다.
+    return white_text_image(top, target_h=target_h)
+
+
+def detect_grade_colors(img: Image.Image):
+    """색깔 배지의 색으로 등급을 보조 판별한다 (초록·연두=가치 있음, 보라=희귀 어종, 금색=트로피).
+
+    OCR 이 배지 글씨를 놓쳤을 때만 보조로 쓴다. 채도 높고 밝은 픽셀만 색상(hue) 구간으로
+    나눠, 충분히 많은 픽셀이 있는 색만 인정한다(얇은 타임라인 줄·우연한 색 조각 차단).
+    트로피·슈퍼 트로피는 원칙적으로 OCR 글씨를 우선하고, 색 보조는 **확실한 금색 배지**가
+    보일 때만 트로피를 더한다 (v1.2.1):
+      - 트로피(금색·호박색)는 `R > G + 15 and R >= 180 and B <= 95` 인 픽셀만. 결코 `G >= R` 불가.
+        RF4 의 ‘가치 있음’ 배지는 연두색(≈156, 200, 65)이라 예전 hue 30~65 구간이 연두색
+        가장자리·주변 따뜻한 배경 픽셀을 트로피로 잘못 잡았다.
+      - 색깔 배지는 클립 아래쪽 ‘배지 줄’(아래 60% 영역)에서만 센다 — 이름 줄·배경 색 제외.
+      - 금색은 충분한 픽셀 수와 ‘배지 알약’처럼 이어진 가로 띠가 있을 때만 인정한다.
+    반환: 등급 토큰 리스트(GRADE_ORDER 순서).
+    """
+    if img is None or img.width < 8 or img.height < 4:
+        return []
+    w, h = img.size
+    scale = min(1.0, 320.0 / float(w))
+    nw, nh = max(8, round(w * scale)), max(4, round(h * scale))
+    sm = img.convert("RGB").resize((nw, nh), Image.BOX)
+    data = sm.tobytes()
+    counts = {"valuable": 0, "rare": 0, "trophy": 0}
+    total = nw * nh
+    # 색깔 배지는 클립 아래쪽 ‘배지 줄’ 에만 있다 — 이름 줄·배경의 색은 세지 않는다.
+    row0 = int(nh * 0.40)
+    gold_min_x = nw; gold_max_x = -1
+    gold_min_y = nh; gold_max_y = -1
+    for y in range(row0, nh):
+        base = y * nw * 3
+        for x in range(nw):
+            i = base + x * 3
+            r, g, b = data[i], data[i + 1], data[i + 2]
+            mx = r if r >= g else g
+            if b > mx:
+                mx = b
+            mn = r if r <= g else g
+            if b < mn:
+                mn = b
+            d = mx - mn
+            if d < 55 or mx < 120:
+                continue
+            # ① 트로피 — 확실히 붉은 기가 도는 금색/호박색만 (G >= R 절대 불가)
+            if mx == r and r > g + 15 and r >= 180 and b <= 95:
+                counts["trophy"] += 1
+                if x < gold_min_x: gold_min_x = x
+                if x > gold_max_x: gold_max_x = x
+                if y < gold_min_y: gold_min_y = y
+                if y > gold_max_y: gold_max_y = y
+                continue
+            if mx == r:
+                hue = (60.0 * ((g - b) / d)) % 360.0
+            elif mx == g:
+                hue = 60.0 * ((b - r) / d) + 120.0
+            else:
+                hue = 60.0 * ((r - g) / d) + 240.0
+            # ② 가치 있음 — 초록·연두 (초록이 붉은색보다 진하거나 같은 픽셀만)
+            if g >= r and g >= b and 55.0 <= hue <= 170.0:
+                counts["valuable"] += 1
+            # ③ 희귀 어종 — 보라
+            elif 235.0 <= hue <= 305.0 and b >= r and b >= g:
+                counts["rare"] += 1
+    need = max(60, int(total * 0.0025))
+    need_gold = max(120, int(total * 0.005))
+    gold_ok = False
+    if counts["trophy"] >= need_gold and gold_max_x >= 0:
+        # ‘배지 알약’ 모양 검사 — 화면 가장자리까지 깔린 따뜻한 배경·노을은 트로피가 아니다.
+        bw = gold_max_x - gold_min_x + 1
+        bh = gold_max_y - gold_min_y + 1
+        density = counts["trophy"] / float(max(1, bw * bh))
+        gold_ok = (
+            gold_min_x > 0 and gold_max_x < nw - 1
+            and gold_max_y < nh - 1
+            and bw <= int(nw * 0.60) and bh <= int(nh * 0.45)
+            and density >= 0.35
+        )
+    out = []
+    if counts["valuable"] >= need:
+        out.append("valuable")
+    if gold_ok:
+        out.append("trophy")
+    if counts["rare"] >= need:
+        out.append("rare")
+    return out
+
+
+def prepare_ocr_images(clip_full: Image.Image):
+    """OCR 워커에 보낼 이미지 목록 [(label, PIL.Image), ...].
+
+    - color: 원본 색상 클립 (사방 여백)
+    - white: 흰 바탕 + 검은 글씨 이진화 클립 (사방 여백)
+    - name : 클립 위쪽 ~55%(어종 이름 줄)만 남긴 전용 이미지 (사방 32px+ 여백)
+      → color/white 에서 어종을 확실히 못 읽었을 때만 호출한다(capture._run_ocr_job).
+    """
+    out = []
+    try:
+        out.append(("color", color_ocr_image(clip_full)))
+    except Exception:
+        pass
+    try:
+        out.append(("white", white_text_image(clip_full)))
+    except Exception:
+        pass
+    try:
+        out.append(("name", name_ocr_image(clip_full)))
+    except Exception:
+        pass
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 8) v1.4.0 🗺️ 로딩 화면 감지 (로딩 화면 수역 이름 → 수역 자동 전환)
+# ---------------------------------------------------------------------------
+# 2048×1152 RF4 로딩 화면 4장(모기 호수 · 엘크 호수 · 굽이치는 개울 · 세베르스키 도네츠 강) 실측:
+#   · 위 어두운 띠   y 0.000~0.160  — 거의 순수 #191919 (RGB 25,25,25)
+#   · 로딩 그림      y 0.161~0.838
+#   · 아래 어두운 띠 y 0.839~1.000  — #191919, 가운데 진행 막대·안내문·오른쪽 RF4 로고
+#   · 수역 이름(흰 글씨) 오른쪽 끝 x≈0.979, y 0.023~0.075 (글자 높이 ≈0.053H)
+#   · 시계(10:35)     y 0.100~0.118 — 제목 상자(y<0.094) 밖이라 OCR 에 섞이지 않는다
+# 아주 싼 픽셀 검사(어두운 띠 5칸 + 제목 영역 흰 글씨)만으로 로딩 화면을 가려낸 뒤,
+# 로딩 화면일 때만 오른쪽 위 제목을 잘라 OCR 로 넘긴다.
+LOADING_DARK_BLOCKS = (
+    ("top-left",    (0.010, 0.015, 0.050, 0.130)),
+    ("top-mid",     (0.200, 0.015, 0.300, 0.130)),
+    ("top-right",   (0.500, 0.015, 0.630, 0.130)),
+    ("bottom-left", (0.008, 0.900, 0.036, 0.985)),
+    ("bottom-mid",  (0.050, 0.963, 0.580, 0.995)),
+)
+LOADING_TITLE_REGION = (0.55, 0.008, 0.985, 0.094)
+# 캡처 루프가 500ms 마다 뜨는 두 띠 (위: 어두운 띠 + 제목 / 아래: 왼쪽·가운데 어두운 띠)
+LOADING_TOP_BAND = (0.0, 0.0, 1.0, 0.14)
+LOADING_BOTTOM_BAND = (0.004, 0.86, 0.60, 1.0)
+LOADING_DARK_TOL = 8        # abs(R-G), abs(G-B) 허용 오차
+LOADING_DARK_MIN = 15       # 어두운 회색 최소 밝기
+LOADING_DARK_MAX = 42       # 어두운 회색 최대 밝기 (#191919=25)
+LOADING_DARK_FRAC = 0.90    # 각 칸에서 어두운 회색 픽셀 비율
+LOADING_TITLE_LUMA = 150    # 제목 흰 글씨 최소 밝기
+
+
+def _region_px(region, W: int, H: int):
+    x0 = clamp(int(math.floor(region[0] * W)), 0, max(0, W - 1))
+    y0 = clamp(int(math.floor(region[1] * H)), 0, max(0, H - 1))
+    x1 = clamp(int(math.ceil(region[2] * W)), x0 + 1, W)
+    y1 = clamp(int(math.ceil(region[3] * H)), y0 + 1, H)
+    return x0, y0, x1, y1
+
+
+def loading_band_rects(W: int, H: int):
+    """v1.4.0 캡처 루프가 500ms 마다 뜰 두 띠의 픽셀 사각형 ((sx,sy,sw,sh), (sx,sy,sw,sh))."""
+    _, _, _, ty1 = _region_px(LOADING_TOP_BAND, W, H)
+    top = (0, 0, max(1, W), max(1, ty1))
+    bx0, by0, bx1, by1 = _region_px(LOADING_BOTTOM_BAND, W, H)
+    bottom = (bx0, by0, max(1, bx1 - bx0), max(1, by1 - by0))
+    return top, bottom
+
+
+def _band_crop(bands, region, W: int, H: int):
+    """띠 목록 [(img, ox, oy), ...] 중 region(정규화)을 온전히 담고 있는 이미지에서 잘라낸다."""
+    x0, y0, x1, y1 = _region_px(region, W, H)
+    for img, ox, oy in bands:
+        if img is None:
+            continue
+        if x0 >= ox and y0 >= oy and x1 <= ox + img.width and y1 <= oy + img.height:
+            return img.crop((x0 - ox, y0 - oy, x1 - ox, y1 - oy))
+    return None
+
+
+def _dark_block_ok(crop: Image.Image) -> bool:
+    """작은 칸(8×8 평균)이 모두 #1a1a1a 근처의 어두운 무채색 회색인가."""
+    if crop is None or crop.width < 2 or crop.height < 2:
+        return False
+    sm = crop.resize((8, 8), Image.BOX)
+    data = sm.tobytes()
+    on = 0
+    for i in range(0, len(data), 3):
+        r, g, b = data[i], data[i + 1], data[i + 2]
+        if (
+            abs(r - g) <= LOADING_DARK_TOL
+            and abs(g - b) <= LOADING_DARK_TOL
+            and LOADING_DARK_MIN <= (r + g + b) / 3.0 <= LOADING_DARK_MAX
+        ):
+            on += 1
+    return on / 64.0 >= LOADING_DARK_FRAC
+
+
+def _title_white_ok(crop: Image.Image, W: int, H: int, ox: int = 0, oy: int = 0) -> bool:
+    """제목 영역에 밝은 흰 글씨가 수역 이름 크기로 들어 있는가 (시계·빈 띠 제외)."""
+    if crop is None or crop.width < 8 or crop.height < 4:
+        return False
+    gray = crop.convert("L")
+    mask = gray.point(lambda v: 255 if v >= LOADING_TITLE_LUMA else 0)
+    bright = mask.histogram()[255]
+    total = crop.width * crop.height
+    frac = bright / float(total)
+    if frac < 0.004 or frac > 0.30:
+        return False
+    bb = mask.getbbox()
+    if not bb:
+        return False
+    bx0, by0, bx1, by1 = bb
+    bw = bx1 - bx0
+    bh = by1 - by0
+    ax0 = ox + bx0
+    ay0 = oy + by0
+    ax1 = ox + bx1
+    ay1 = oy + by1
+    if bw < 0.05 * W or bw > 0.45 * W:
+        return False
+    if bh < 0.022 * H or bh > 0.090 * H:
+        return False
+    # 제목은 오른쪽 정렬 — 오른쪽 끝이 화면 오른쪽(≈0.98) 가까이에 있고 위쪽 띠 안에 있어야 한다
+    if ax1 < 0.80 * W or ax1 > W:
+        return False
+    if ay0 < 0.006 * H or ay1 > 0.097 * H:
+        return False
+    return True
+
+
+def loading_precheck(top_img, bottom_img, W: int, H: int,
+                     top_ox: int = 0, top_oy: int = 0, bot_ox: int = 0, bot_oy: int = 0) -> bool:
+    """v1.4.0 로딩 화면 초저비용 사전 검사 (<0.5ms 처리 · 캡처 루프에서 500ms 마다).
+
+    top_img / bottom_img 는 각각 화면의 (top_ox,top_oy) · (bot_ox,bot_oy) 에서 뜬 띠 이미지다.
+    전체 화면 한 장을 넣고 싶으면 top_img=bottom_img=화면, 좌표 0,0 으로 부르면 된다.
+    """
+    if not W or not H or W < 320 or H < 180 or (W / float(H)) < 1.3:
+        return False  # RF4 는 가로 화면 — 세로 휴대폰 사진·카드 이미지 제외
+    bands = ((top_img, int(top_ox), int(top_oy)), (bottom_img, int(bot_ox), int(bot_oy)))
+    for _, box in LOADING_DARK_BLOCKS:
+        if not _dark_block_ok(_band_crop(bands, box, W, H)):
+            return False
+    tx0, ty0, _, _ = _region_px(LOADING_TITLE_REGION, W, H)
+    title = _band_crop(bands, LOADING_TITLE_REGION, W, H)
+    return _title_white_ok(title, W, H, tx0, ty0)
+
+
+def detect_loading_screen(frame) -> bool:
+    """전체 화면(프레임 또는 PIL 이미지)이 RF4 로딩 화면인지 아주 싼 픽셀 검사로 판정 (v1.4.0)."""
+    if isinstance(frame, Frame):
+        return loading_precheck(frame.img, frame.img, frame.W, frame.H, frame.ox, frame.oy, frame.ox, frame.oy)
+    img = frame if isinstance(frame, Image.Image) else Image.open(frame)
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    return loading_precheck(img, img, img.width, img.height, 0, 0, 0, 0)
+
+
+def _loading_title_crop(frame):
+    if isinstance(frame, Frame):
+        x0, y0, x1, y1 = _region_px(LOADING_TITLE_REGION, frame.W, frame.H)
+        return frame.crop(x0, y0, x1, y1)
+    img = frame if isinstance(frame, Image.Image) else Image.open(frame)
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    x0, y0, x1, y1 = _region_px(LOADING_TITLE_REGION, img.width, img.height)
+    return img.crop((x0, y0, x1, y1))
+
+
+def loading_title_signature(frame):
+    """로딩 화면 제목 글자 모양 서명(bytes) — 같은 로딩 화면을 반복 OCR 하지 않게 하는 디바운스용."""
+    try:
+        crop = _loading_title_crop(frame)
+    except Exception:
+        return None
+    if crop is None or crop.width < 8 or crop.height < 4:
+        return None
+    mask = crop.convert("L").point(lambda v: 255 if v >= LOADING_TITLE_LUMA else 0)
+    bb = mask.getbbox()
+    if not bb:
+        return None
+    m = mask.crop(bb)
+    sig = m.resize((96, 20), Image.BOX).tobytes()
+    ratio = int(round(96.0 * m.height / float(max(1, m.width))))
+    return sig + bytes([clamp(ratio, 0, 255)])
+
+
+def crop_loading_title(frame, target_h: int = 180):
+    """로딩 화면 오른쪽 위 흰 제목(수역 이름)만 꼭 맞게 잘라 OCR용 흑백 이미지로 (v1.4.0).
+
+    흰 글씨(밝고 무채색)만 검은 글씨로 남기고 #191919 띠는 흰 바탕으로 지운 뒤,
+    글씨 둘레에 여백(높이의 ~35%, 최소 32px)을 둔 흰 바탕 + 검은 글씨 이미지를 돌려준다.
+    긴 이름(세베르스키 도네츠 강)도 잘리지 않도록 글씨 영역 전체의 좌우 경계를 쓴다.
+    제목 글씨가 없으면 None.
+    """
+    try:
+        crop = _loading_title_crop(frame)
+    except Exception:
+        return None
+    if crop is None or crop.width < 8 or crop.height < 4:
+        return None
+    rgb = crop.convert("RGB")
+    r, g, b = rgb.split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    sat = ImageChops.subtract(mx, mn)
+    gray = rgb.convert("L")
+    m_bright = gray.point(lambda v: 255 if v >= LOADING_TITLE_LUMA else 0)
+    m_neutral = sat.point(lambda v: 255 if v <= 60 else 0)
+    mask = ImageChops.darker(m_bright, m_neutral)
+    bb = mask.getbbox()
+    if not bb:
+        return None
+    bx0, by0, bx1, by1 = bb
+    pad = max(4, round((by1 - by0) * 0.35))
+    cx0 = max(0, bx0 - pad)
+    cy0 = max(0, by0 - pad)
+    cx1 = min(crop.width, bx1 + pad)
+    cy1 = min(crop.height, by1 + pad)
+    sub = mask.crop((cx0, cy0, cx1, cy1))
+    bw = sub.point(lambda v: 0 if v > 0 else 255)   # 검은 글씨 · 흰 바탕
+    bw = bw.filter(ImageFilter.MedianFilter(3))
+    scale = target_h / float(max(1, bw.height))
+    scale = min(4.0, max(1.0, scale))
+    nw = max(16, int(round(bw.width * scale)))
+    nh = max(12, int(round(bw.height * scale)))
+    if nw > 2200:
+        f = 2200.0 / nw
+        nw, nh = 2200, max(12, int(round(nh * f)))
+    big = bw.resize((nw, nh), Image.LANCZOS)
+    pad2 = OCR_PAD
+    canvas = Image.new("L", (nw + pad2 * 2, nh + pad2 * 2), 255)
+    canvas.paste(big, (pad2, pad2))
+    return canvas.convert("RGB")
