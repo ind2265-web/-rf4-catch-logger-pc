@@ -1002,9 +1002,11 @@ function askConfirm(msg, onOk) {
 /* --------------------------------------------------------------------------
    6) 실시간 조과 요약 리포트 (모델 · HTML · 차트)
    -------------------------------------------------------------------------- */
-/* v1.3.3 ⏰ 1시간 단위(00~23시) 시간대 버킷 — 잡은 시간(rec.capturedAt)의 시(hour) 기준 */
-const REPORT_BUCKETS = Array.from({ length: 24 }, (_, h) => ({
-  key: `h${pad2(h)}`, hour: h, label: `${pad2(h)}시`, short: pad2(h),
+/* v1.3.3 ⏰ 4시간 단위 6개 시간대 버킷 — 잡은 시간(rec.capturedAt)의 시(hour) 기준
+   00~04시 · 04~08시 · 08~12시 · 12~16시 · 16~20시 · 20~24시 */
+const REPORT_BUCKETS = Array.from({ length: 6 }, (_, i) => ({
+  key: `q${i}`, idx: i, start: i * 4, end: i * 4 + 4,
+  label: `${pad2(i * 4)}~${pad2(i * 4 + 4)}시`, short: `${pad2(i * 4)}~${pad2(i * 4 + 4)}`,
 }));
 const REPORT_FONT = '"Gowun Dodum","Jua","Malgun Gothic","Apple SD Gothic Neo","Segoe UI",system-ui,sans-serif';
 const REPORT_FONT_CUTE = '"Jua","Gowun Dodum","Malgun Gothic","Apple SD Gothic Neo","Segoe UI",system-ui,sans-serif';
@@ -1040,9 +1042,13 @@ function reportBucketHour(rec) {
   const h = d.getHours();
   return (h >= 0 && h <= 23) ? h : null;
 }
-function reportBucketKey(rec) {
+function reportBucketIndex(rec) {
   const h = reportBucketHour(rec);
-  return h == null ? null : `h${pad2(h)}`;
+  return h == null ? null : Math.floor(h / 4);
+}
+function reportBucketKey(rec) {
+  const i = reportBucketIndex(rec);
+  return i == null ? null : `q${i}`;
 }
 
 function reportMeta() {
@@ -1081,8 +1087,8 @@ function buildReportModel(records, meta) {
   const spMap = new Map();
   const timeMap = new Map();
   let totalSilver = 0, withSilver = 0;
-  for (const b of REPORT_BUCKETS) timeMap.set(b.key, { label: b.label, short: b.short, hour: b.hour, count: 0, wSum: 0, wCount: 0, maxW: null });
-  const unknown = { label: '미기록', short: null, hour: null, count: 0, wSum: 0, wCount: 0, maxW: null };
+  for (const b of REPORT_BUCKETS) timeMap.set(b.key, { label: b.label, short: b.short, idx: b.idx, start: b.start, end: b.end, count: 0, wSum: 0, wCount: 0, maxW: null });
+  const unknown = { label: '미기록', short: null, idx: null, start: null, end: null, count: 0, wSum: 0, wCount: 0, maxW: null };
   for (const r of list) {
     const wv = r.weightG != null ? +r.weightG : NaN;
     const hasW = Number.isFinite(wv) && wv > 0;
@@ -1104,7 +1110,7 @@ function buildReportModel(records, meta) {
     .sort((a, b) => (b.count - a.count) || (b.wSum - a.wSum) || String(a.label).localeCompare(String(b.label), 'ko'))
     .map(finish);
   const timeRows = REPORT_BUCKETS.map((b) => timeMap.get(b.key)).map(finish);
-  /* v1.3.3 ⏰ 시간을 읽을 수 없는 조과는 24시간 막대와 분리해 '미기록'으로 따로 집계 */
+  /* v1.3.3 ⏰ 시간을 읽을 수 없는 조과는 4시간 막대와 분리해 '미기록'으로 따로 집계 */
   const timeUnknown = unknown.count > 0 ? finish(unknown) : null;
   const totalRow = finish({ label: '합계 / 전체', count: total, wSum: totalW, wCount: withW, maxW });
   const speciesCount = new Set(list.map((r) => String(r.fish || '').trim() || '미인식')).size;
@@ -1178,11 +1184,11 @@ function renderReport() {
         </div>
       </section>
       <section class="rp-sec">
-        <h2 class="rp-sec-title">2. 시간대별(0~23시) 조과 현황</h2>
+        <h2 class="rp-sec-title">2. 시간대별(4시간 단위) 조과 현황</h2>
         <div class="rp-table-wrap">
           <table class="rp-table rp-table-time">
             <colgroup><col style="width:38%"><col style="width:12%"><col style="width:10%"><col style="width:20%"><col style="width:20%"></colgroup>
-            <thead><tr><th class="l">시간대 (0~23시)</th><th class="r">마릿수</th><th class="r">비율</th><th class="r">총 무게 (g)</th><th class="r">평균 무게 (g)</th></tr></thead>
+            <thead><tr><th class="l">시간대 (4시간 단위)</th><th class="r">마릿수</th><th class="r">비율</th><th class="r">총 무게 (g)</th><th class="r">평균 무게 (g)</th></tr></thead>
             <tbody>${tBody}</tbody>
             <tfoot>${tFoot}</tfoot>
           </table>
@@ -1196,8 +1202,8 @@ function renderReport() {
             <div class="rp-canvas-wrap" style="height:${speciesChartH}px"><canvas id="repChartSpecies" role="img" aria-label="어종별 조과 마릿수 가로 막대 차트"></canvas></div>
           </div>
           <div class="rp-chart-box">
-            <h3>시간대별(0~23시) 마릿수 및 총 무게</h3>
-            <div class="rp-canvas-wrap" style="height:240px"><canvas id="repChartTime" role="img" aria-label="시간대별 00~23시 마릿수 막대와 총 무게 선 차트"></canvas></div>
+            <h3>시간대별(4시간 단위) 마릿수 및 총 무게</h3>
+            <div class="rp-canvas-wrap" style="height:240px"><canvas id="repChartTime" role="img" aria-label="시간대별 00~04시~20~24시 마릿수 막대와 총 무게 선 차트"></canvas></div>
           </div>
         </div>
       </section>
@@ -1319,8 +1325,8 @@ function drawTimeChart(ctx, x, y, w, h, model) {
   const hasW = model.hasWeight && model.maxTimeW > 0;
   const unknown = (model.timeUnknown && model.timeUnknown.count > 0) ? model.timeUnknown : null;
   const compact = w < 360;
-  const padL = compact ? 28 : 38, padR = hasW ? (compact ? 46 : 54) : 10;
-  const padT = unknown ? 24 : 12, padB = 54;
+  const padL = compact ? 28 : 38, padR = hasW ? (compact ? 44 : 54) : 10;
+  const padT = unknown ? 26 : 14, padB = 56;
   const plotL = x + padL, plotR = x + w - padR, plotT = y + padT, plotB = y + h - padB;
   const plotW = Math.max(30, plotR - plotL), plotH = Math.max(30, plotB - plotT);
   const maxC = rows.reduce((m, r) => Math.max(m, r.count), 0);
@@ -1349,105 +1355,112 @@ function drawTimeChart(ctx, x, y, w, h, model) {
     ctx.fillStyle = REPORT_COLOR.inkMute;
     ctx.fillText('0 g', plotR + 5, plotB);
   }
+  // v1.3.3 ⏰ 4시간 단위 6개 시간대 — 넉넉한 간격의 파스텔 캡슐 막대
   const slot = plotW / rows.length;
-  const barW = Math.max(3.5, Math.min(14, slot * (rows.length > 12 ? 0.56 : 0.48)));
-  // v1.3.3 🕐 총 무게 선/영역은 기록이 있는 시간만 이어 그려 24시간 막대 사이로 깔끔하게
+  const barW = Math.max(12, Math.min(44, slot * 0.5));
+  const barR = Math.min(barW / 2, 18);
+  const cxOf = (i) => plotL + (i + 0.5) * slot;
+  // 총 무게 민트 선/영역은 기록이 있는 시간대만 이어 그려 6개 막대 사이로 깔끔하게
   const activeW = (right && right.max > 0)
     ? rows.map((r, i) => ({ r, i })).filter(({ r }) => r.wCount > 0 && r.wSum > 0)
     : [];
   const ptY = (r) => Math.max(plotT - 2, Math.min(plotB, plotB - (r.wSum / right.max) * plotH));
-  // 민트빛 영역 채우기 — 막대 뒤에 먼저 그려 막대 색이 탁해지지 않게
+  // 민트빛 영역 채우기 — 막대·트랙 뒤에 먼저 그려 막대 색이 탁해지지 않게
   if (activeW.length > 1) {
     ctx.save();
     ctx.beginPath();
     activeW.forEach(({ r, i }, k) => {
-      const cx = plotL + (i + 0.5) * slot, py = ptY(r);
+      const cx = cxOf(i), py = ptY(r);
       if (k === 0) ctx.moveTo(cx, py); else ctx.lineTo(cx, py);
     });
-    ctx.lineTo(plotL + (activeW[activeW.length - 1].i + 0.5) * slot, plotB);
-    ctx.lineTo(plotL + (activeW[0].i + 0.5) * slot, plotB);
+    ctx.lineTo(cxOf(activeW[activeW.length - 1].i), plotB);
+    ctx.lineTo(cxOf(activeW[0].i), plotB);
     ctx.closePath();
     ctx.fillStyle = 'rgba(52, 211, 153, .16)'; ctx.fill();
     ctx.restore();
   }
-  // v1.3.3 🕐 24개 시간 칸마다 연한 파스텔 캡슐 받침(빈 트랙)을 그려 00~23시 칸이 한눈에 보이게
+  // v1.3.3 ⏰ 6개 시간 칸마다 연한 파스텔 캡슐 받침(빈 트랙)
   rows.forEach((r, i) => {
-    const cx = plotL + (i + 0.5) * slot;
-    const th = Math.max(2.5, Math.min(4, barW * 0.55));
-    roundRect(ctx, cx - barW / 2, plotB - th, barW, th, th / 2);
-    ctx.fillStyle = '#f6e8d4'; ctx.fill();
+    roundRect(ctx, cxOf(i) - barW / 2, plotT, barW, plotH, barR);
+    ctx.fillStyle = '#fbf1e1'; ctx.fill();
+    ctx.strokeStyle = '#f3e0c6'; ctx.lineWidth = 1; ctx.stroke();
   });
-  // v1.3.1 🐾 캡슐(알약) 모양 파스텔 막대 (v1.3.3: 24시간 세로 막대)
+  // v1.3.1 🐾 캡슐(알약) 모양 파스텔 막대 (v1.3.3: 6개 4시간 세로 캡슐)
   const barGrad = ctx.createLinearGradient(0, plotT, 0, plotB);
   barGrad.addColorStop(0, '#fb923c'); barGrad.addColorStop(1, '#fde68a');
-  const showBarCounts = slot >= 11;
   const barCountLabels = [];
   rows.forEach((r, i) => {
     if (!r.count) return;
-    const cx = plotL + (i + 0.5) * slot;
-    const bh = Math.max(3, (r.count / left.max) * plotH);
+    const cx = cxOf(i);
+    const bh = Math.max(8, Math.min(plotH, (r.count / left.max) * plotH));
     ctx.save();
-    ctx.shadowColor = 'rgba(120, 72, 20, .14)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 1.5;
-    roundRect(ctx, cx - barW / 2, plotB - bh, barW, bh, Math.min(barW / 2, 7));
+    ctx.shadowColor = 'rgba(120, 72, 20, .16)'; ctx.shadowBlur = 5; ctx.shadowOffsetY = 1.5;
+    roundRect(ctx, cx - barW / 2, plotB - bh, barW, bh, barR);
     ctx.fillStyle = barGrad; ctx.fill();
     ctx.restore();
-    const hiPad = Math.min(2, barW * 0.18);
-    roundRect(ctx, cx - barW / 2 + hiPad, plotB - bh + 2, Math.max(1.5, barW - hiPad * 2), Math.max(1.5, Math.min(6, bh * 0.22)), 3);
-    ctx.fillStyle = 'rgba(255,255,255,.42)'; ctx.fill();
-    if (showBarCounts) {
-      barCountLabels.push({ x: cx, y: Math.max(plotT + 8, plotB - bh - 3), text: String(r.count) });
-    }
+    const hiPad = Math.max(2.5, barW * 0.18);
+    roundRect(ctx, cx - barW / 2 + hiPad, plotB - bh + 4, Math.max(2, barW - hiPad * 2), Math.max(2, Math.min(8, bh * 0.2)), 3.5);
+    ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.fill();
+    barCountLabels.push({ x: cx, y: Math.max(plotT - 3, plotB - bh - 5), top: (plotB - bh - 5) < plotT + 1, text: String(r.count) });
   });
   if (activeW.length) {
     if (activeW.length > 1) {
       ctx.strokeStyle = REPORT_COLOR.line; ctx.lineWidth = 2.4; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
       ctx.beginPath();
       activeW.forEach(({ r, i }, k) => {
-        const cx = plotL + (i + 0.5) * slot, py = ptY(r);
+        const cx = cxOf(i), py = ptY(r);
         if (k === 0) ctx.moveTo(cx, py); else ctx.lineTo(cx, py);
       });
       ctx.stroke();
     }
     activeW.forEach(({ r, i }) => {
-      const cx = plotL + (i + 0.5) * slot;
-      ctx.beginPath(); ctx.arc(cx, ptY(r), 3.2, 0, Math.PI * 2);
+      const cx = cxOf(i);
+      ctx.beginPath(); ctx.arc(cx, ptY(r), 3.4, 0, Math.PI * 2);
       ctx.fillStyle = '#fffdf8'; ctx.fill();
       ctx.strokeStyle = REPORT_COLOR.line; ctx.lineWidth = 2; ctx.stroke();
     });
   }
-  // 막대 숫자는 민트 라인 위에 마지막으로 그려 라인·마커에 가려지지 않게
+  // 막대 숫자는 민트 라인 위에 마지막으로 그려 라인·마커에 가려지지 않게 (밖 라벨은 밝은 테두리로 또렷하게)
   if (barCountLabels.length) {
-    ctx.font = rpFont(700, slot >= 18 ? 9.5 : 8.5);
-    ctx.fillStyle = '#9a5a1f'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-    for (const it of barCountLabels) ctx.fillText(it.text, it.x, it.y);
-  }
-  // v1.3.3 🕐 x축 00~23시 라벨 — 폭에 맞춰 글자 크기와 표시 간격을 자동 조절해 겹침 없음
-  const labelTexts = rows.map((r) => r.short || r.label);
-  const candidates = [10.5, 9.5, 8.5, 8];
-  let labelFont = candidates[candidates.length - 1], labelStep = 1;
-  for (const fs of candidates) {
-    ctx.font = rpCuteFont(fs);
-    const maxLW = labelTexts.reduce((m, s) => Math.max(m, ctx.measureText(s).width), 0);
-    const step = Math.max(1, Math.ceil((maxLW + 2) / slot));
-    if (step === 1 || fs === candidates[candidates.length - 1]) { labelFont = fs; labelStep = step; }
-    if (step === 1) break;
-  }
-  ctx.font = rpCuteFont(labelFont); ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = REPORT_COLOR.ink;
-  let labelsDrawn = 0;
-  const shownHours = [];
-  rows.forEach((r, i) => {
-    if (i % labelStep !== 0 && i !== rows.length - 1) return;
-    if (i === rows.length - 1 && i % labelStep !== 0) {
-      const prevI = i - (i % labelStep);
-      if ((i - prevI) * slot < Math.max(10, slot * 1.2)) return; // 앞 라벨과 붙으면 생략
+    ctx.font = rpCuteFont(compact ? 11 : 11.5);
+    ctx.textAlign = 'center';
+    for (const it of barCountLabels) {
+      if (it.top) { ctx.fillStyle = '#fffdf8'; ctx.textBaseline = 'top'; ctx.fillText(it.text, it.x, plotT + 5); }
+      else {
+        ctx.textBaseline = 'bottom';
+        ctx.lineJoin = 'round'; ctx.lineWidth = 3.2; ctx.strokeStyle = 'rgba(255,253,248,.92)';
+        ctx.strokeText(it.text, it.x, it.y);
+        ctx.fillStyle = '#9a5a1f'; ctx.fillText(it.text, it.x, it.y);
+      }
     }
-    const cx = plotL + (i + 0.5) * slot;
-    ctx.fillText(labelTexts[i], cx, plotB + 6);
-    labelsDrawn++;
-    shownHours.push(i);
+  }
+  // v1.3.3 ⏰ x축 00~04시~20~24시 라벨 — 6개라 기본 모두 표시, 좁으면 글자를 줄이고 마지막엔 '00~04' 형식
+  const fullTexts = rows.map((r) => r.label);
+  const shortTexts = rows.map((r) => r.short || r.label);
+  const pickFont = (texts, sizes) => {
+    let best = { fs: sizes[sizes.length - 1], maxW: Infinity };
+    for (const fs of sizes) {
+      ctx.font = rpCuteFont(fs);
+      const mw = texts.reduce((m, s) => Math.max(m, ctx.measureText(s).width), 0);
+      if (mw < best.maxW) best = { fs, maxW: mw };
+      if (mw <= slot - 6) return { fs, maxW: mw, fits: true };
+    }
+    return { ...best, fits: false };
+  };
+  const sizes = compact ? [11.5, 11, 10.5, 10, 9.5, 9, 8.5] : [12.5, 12, 11.5, 11, 10.5, 10, 9.5, 9, 8.5];
+  let labelMode = 'full';
+  let fit = pickFont(fullTexts, sizes);
+  let labelTexts = fullTexts;
+  if (!fit.fits) { labelMode = 'short'; fit = pickFont(shortTexts, sizes); labelTexts = shortTexts; }
+  const labelFont = fit.fs;
+  ctx.font = rpCuteFont(labelFont); ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = REPORT_COLOR.ink;
+  const shownBuckets = [];
+  rows.forEach((r, i) => {
+    ctx.fillText(labelTexts[i], cxOf(i), plotB + 7);
+    shownBuckets.push(i);
   });
-  ctx.font = rpCuteFont(11); ctx.fillStyle = REPORT_COLOR.chartTitle;
-  ctx.fillText('시간 (0~23시)', plotL + plotW / 2, plotB + 22);
+  ctx.font = rpCuteFont(compact ? 10.5 : 11); ctx.fillStyle = REPORT_COLOR.chartTitle;
+  ctx.fillText('시간대 (4시간 단위)', plotL + plotW / 2, plotB + 23);
   ctx.save();
   ctx.translate(x + 8, plotT + plotH / 2);
   ctx.rotate(-Math.PI / 2);
@@ -1455,7 +1468,7 @@ function drawTimeChart(ctx, x, y, w, h, model) {
   ctx.font = rpCuteFont(11); ctx.fillStyle = REPORT_COLOR.chartTitle;
   ctx.fillText('마릿수', 0, 0);
   ctx.restore();
-  // v1.3.3 🕐 미기록 조과가 있으면 24시간 막대와 따로 작은 알약 배지로 표시
+  // v1.3.3 🕐 미기록 조과가 있으면 4시간 막대와 따로 작은 알약 배지로 표시
   if (unknown) {
     const txt = `미기록 ${fmtInt(unknown.count)}마리`;
     ctx.font = rpCuteFont(9.5);
@@ -1474,7 +1487,10 @@ function drawTimeChart(ctx, x, y, w, h, model) {
   let lx = plotL + Math.max(0, (plotW - totalW) / 2);
   const ly = y + h - 9;
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  roundRect(ctx, lx, ly - sw / 2, sw, sw, sw / 2); ctx.fillStyle = REPORT_COLOR.bar2; ctx.fill();
+  roundRect(ctx, lx, ly - sw / 2, sw, sw, sw / 2);
+  const lg = ctx.createLinearGradient(0, ly - sw / 2, 0, ly + sw / 2);
+  lg.addColorStop(0, '#fb923c'); lg.addColorStop(1, '#fde68a');
+  ctx.fillStyle = lg; ctx.fill();
   lx += sw + gap; ctx.fillStyle = REPORT_COLOR.ink; ctx.fillText(l1, lx, ly + 0.5);
   lx += w1 + itemGap;
   ctx.strokeStyle = REPORT_COLOR.line; ctx.lineWidth = 2.4;
@@ -1484,7 +1500,8 @@ function drawTimeChart(ctx, x, y, w, h, model) {
   lx += lw + gap; ctx.fillStyle = REPORT_COLOR.ink; ctx.fillText(l2, lx, ly + 0.5);
   APP.timeChartLayout = {
     slot: Math.round(slot * 10) / 10, barW: Math.round(barW * 10) / 10,
-    labelFont, labelStep, labelsDrawn, totalLabels: rows.length, shownHours,
+    labelFont, labelMode, labelStep: 1, labelsDrawn: shownBuckets.length, totalLabels: rows.length,
+    shownBuckets, bucketLabels: rows.map((r) => r.label), labelTexts: labelTexts.slice(),
     unknownCount: unknown ? unknown.count : 0, compact,
     plotL: Math.round(plotL), plotR: Math.round(plotR), plotW: Math.round(plotW), plotH: Math.round(plotH),
     canvasW: w, canvasH: h,
@@ -1541,7 +1558,7 @@ function reportTimeCols(W) {
   const cw = W - RP_LAYOUT.M * 2;
   const w = [110, 100, 160, 166];
   return [
-    { label: '시간대 (0~23시)', align: 'l', w: cw - w.reduce((a, b) => a + b, 0) },
+    { label: '시간대 (4시간 단위)', align: 'l', w: cw - w.reduce((a, b) => a + b, 0) },
     { label: '마릿수', align: 'r', w: w[0] },
     { label: '비율', align: 'r', w: w[1] },
     { label: '총 무게 (g)', align: 'r', w: w[2] },
@@ -1724,7 +1741,7 @@ function buildReportCanvas(model, scale) {
   y = drawRpTable(ctx, L.M, y, W - L.M * 2, reportSpeciesCols(W), spCells,
     ['합계 / 전체', fmtInt(st.count), fmtPct(st.pct), fmtGramCell(st.wCount ? st.wSum : null), fmtGramCell(st.avgW), fmtGramCell(st.maxW)]);
   y += L.SEC_GAP;
-  y = drawRpSectionTitle(ctx, y, '2. 시간대별(0~23시) 조과 현황');
+  y = drawRpSectionTitle(ctx, y, '2. 시간대별(4시간 단위) 조과 현황');
   const tCells = model.timeRows.map((r) => [r.label, fmtInt(r.count), fmtPct(r.pct), fmtGramCell(r.wCount ? r.wSum : null), fmtGramCell(r.avgW)]);
   if (model.timeUnknown) {
     const u = model.timeUnknown;
@@ -1738,7 +1755,7 @@ function buildReportCanvas(model, scale) {
   const boxH = reportChartBoxHeight(model), innerH = Math.max(160, boxH - 50);
   const boxW = (W - L.M * 2 - L.CHART_GAP) / 2;
   drawRpChartBox(ctx, L.M, y, boxW, boxH, innerH, '어종별 조과 마릿수', (c, ix, iy2, iw, ih) => drawSpeciesChart(c, ix, iy2, iw, ih, model));
-  drawRpChartBox(ctx, L.M + boxW + L.CHART_GAP, y, boxW, boxH, innerH, '시간대별(0~23시) 마릿수 및 총 무게', (c, ix, iy2, iw, ih) => drawTimeChart(c, ix, iy2, iw, ih, model));
+  drawRpChartBox(ctx, L.M + boxW + L.CHART_GAP, y, boxW, boxH, innerH, '시간대별(4시간 단위) 마릿수 및 총 무게', (c, ix, iy2, iw, ih) => drawTimeChart(c, ix, iy2, iw, ih, model));
   return canvas;
 }
 
@@ -3254,7 +3271,7 @@ function init() {
     commitPlayerName, openRoom, saveRoom, renderRoomInfo,
     openMonitorPicker, loadMonitorPreviews, renderMonitorCards, pickMonitor,
     gradeTokens, gradePillsHtml, fmtSilver, silverHtml, reportKpiItems, clipRowHtml,
-    REPORT_BUCKETS, reportBucketHour, reportBucketKey, RP_LAYOUT, reportCanvasHeight, drawTimeChart,
+    REPORT_BUCKETS, reportBucketHour, reportBucketIndex, reportBucketKey, RP_LAYOUT, reportCanvasHeight, drawTimeChart,
     uiPing, uiBye,
   };
 }
