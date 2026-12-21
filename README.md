@@ -8,7 +8,7 @@
 
 ## 🪟 v1.0.0 정식판 — 윈도우 `.exe` 원클릭 실행
 
-- **다운로드** — [GitHub Releases · `rf4-catch-logger.exe` (v1.0.0)](https://github.com/ind2265-web/rf4-catch-logger-pc/releases/download/v1.0.0/rf4-catch-logger.exe) 를 내려받아 **더블클릭**하면 됩니다. Python 설치가 필요 없고, 검은 콘솔 창 없이 **순대 퍼그 아이콘**으로 실행되며 기본 브라우저로 `http://127.0.0.1:47821` 대시보드가 열립니다.
+- **다운로드** — [GitHub Releases · `rf4-catch-logger.exe` (v1.0.0)](https://github.com/ind2265-web/-rf4-catch-logger-pc/releases/download/v1.0.0/rf4-catch-logger.exe) 를 내려받아 **더블클릭**하면 됩니다. Python 설치가 필요 없고, 검은 콘솔 창 없이 **순대 퍼그 아이콘**으로 실행되며 기본 브라우저로 `http://127.0.0.1:47821` 대시보드가 열립니다.
 - **브라우저 탭을 닫으면 5초 뒤 자동 종료** — 대시보드 탭이 열려 있는 동안 2초마다 `POST /api/ui-ping` 을 보내고, 탭을 닫으면 `pagehide` 에서 `POST /api/ui-bye` 를 보냅니다. `ui-bye` 뒤 **5초** 안에 다시 `ui-ping` 이 없으면 감시를 멈추고 `.exe` 가 깔끔하게 종료됩니다. `F5` 새로고침은 1초 안에 다시 연결되므로 종료되지 않습니다. (탭이 15초 동안 아예 응답하지 않아도 종료)
 - **데이터 위치** — `rf4-catch-logger.exe` 와 같은 폴더의 `data\` 에 저장됩니다. 그 폴더에 쓸 수 없으면 `%LOCALAPPDATA%\RF4CatchLogger\data` 에 저장합니다.
 
@@ -18,7 +18,7 @@
 3. 한 번 실행하면 이후에는 바로 열립니다. (서명되지 않은 무료 개인 툴이라 처음 한 번만 나오는 Windows 기본 경고입니다.)
 
 ### 🔒 안전성 — 공개 소스 · 공개 빌드 · VirusTotal
-- **공개 소스** — 이 프로그램의 전체 소스 코드(`server.py` · `rf4logger/` · `web/`)는 공개 저장소 [ind2265-web/rf4-catch-logger-pc](https://github.com/ind2265-web/rf4-catch-logger-pc) 에 있습니다. 화면 캡처·스냅 이미지·OCR 은 전부 이 PC 안에서만 처리되며 어디에도 업로드되지 않습니다. 외부로 나가는 것은 직접 설정한 공유 방(기본 `rf4-korea`)의 조과 요약 JSON 과 rf4db 활성 포인트 조회뿐입니다.
+- **공개 소스** — 이 프로그램의 전체 소스 코드(`server.py` · `rf4logger/` · `web/`)는 공개 저장소 [ind2265-web/-rf4-catch-logger-pc](https://github.com/ind2265-web/-rf4-catch-logger-pc) 에 있습니다. 화면 캡처·스냅 이미지·OCR 은 전부 이 PC 안에서만 처리되며 어디에도 업로드되지 않습니다. 외부로 나가는 것은 직접 설정한 공유 방(기본 `rf4-korea`)의 조과 요약 JSON 과 rf4db 활성 포인트 조회뿐입니다.
 - **공개 빌드 + SHA-256** — `.exe` 는 GitHub Actions(`windows-latest` · Python 3.12 · PyInstaller, `.github/workflows/build-exe.yml`)가 이 공개 소스를 그대로 빌드해 Release 에 올리며, 빌드 로그와 Release 에 **SHA-256** 을 남깁니다. 내려받은 파일의 SHA-256 이 그 값과 같은지 확인할 수 있습니다.
 - **VirusTotal 확인 (선택)** — PyInstaller 로 묶은 무서명 `.exe` 는 백신 1~2곳이 오탐(heur/Gen)을 내는 경우가 있습니다. 원한다면 [virustotal.com](https://www.virustotal.com/) 에 파일을 올려 검사하거나, 아래 공개 소스에서 직접 빌드해 쓰셔도 됩니다.
 
@@ -65,7 +65,7 @@
 ## 🚀 3단계 사용법
 
 ### 방법 A — 정식판 `rf4-catch-logger.exe` (추천)
-1. [Releases](https://github.com/ind2265-web/rf4-catch-logger-pc/releases/tag/v1.0.0) 에서 `rf4-catch-logger.exe` 를 내려받아 원하는 폴더(예: `문서\RF4CatchLogger`)에 둡니다.
+1. [Releases](https://github.com/ind2265-web/-rf4-catch-logger-pc/releases/tag/v1.0.0) 에서 `rf4-catch-logger.exe` 를 내려받아 원하는 폴더(예: `문서\RF4CatchLogger`)에 둡니다.
 2. **더블클릭** → (처음 한 번 SmartScreen 이 뜨면 `추가 정보` → `실행`) → 기본 브라우저로 대시보드가 열립니다.
 3. 게임을 켜고 상단 **`▶ 감시 시작`** → 낚시만 하면 됩니다. **브라우저 탭을 닫으면 5초 뒤 프로그램도 자동으로 종료**됩니다.
 

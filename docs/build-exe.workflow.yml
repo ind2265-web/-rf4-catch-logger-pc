@@ -92,6 +92,6 @@ jobs:
             파일 크기: `${{ steps.hash.outputs.size }}` bytes (`${{ steps.hash.outputs.mb }}` MB)
 
             ---
-            사용법·기능 설명은 [README.md](https://github.com/ind2265-web/rf4-catch-logger-pc#readme) 를 참고하세요.
+            사용법·기능 설명은 [README.md](https://github.com/ind2265-web/-rf4-catch-logger-pc#readme) 를 참고하세요.
           files: dist/rf4-catch-logger.exe
           fail_on_unmatched_files: true
