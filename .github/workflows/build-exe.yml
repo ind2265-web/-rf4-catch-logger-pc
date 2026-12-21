@@ -1,0 +1,94 @@
+name: Build Windows EXE & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build .exe with PyInstaller
+        run: >
+          pyinstaller --onefile --noconsole --name rf4-catch-logger
+          --icon web/assets/sundae.ico
+          --add-data "web;web"
+          --add-data "rf4logger/ocr_worker.ps1;rf4logger"
+          --hidden-import winsdk --hidden-import winrt
+          server.py
+
+      - name: Compute SHA-256 and size
+        id: hash
+        shell: pwsh
+        run: |
+          $exe = "dist\rf4-catch-logger.exe"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $exe).Length
+          $mb = [math]::Round($size / 1MB, 2)
+          Write-Host "SHA-256: $hash"
+          Write-Host "Size: $size bytes ($mb MB)"
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          "size=$size" >> $env:GITHUB_OUTPUT
+          "mb=$mb" >> $env:GITHUB_OUTPUT
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rf4-catch-logger-v1.0.0-windows-x64
+          path: dist/rf4-catch-logger.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release v1.0.0
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: "RF4 조과 기록기 v1.0.0 · 정식판 (Windows .exe)"
+          body: |
+            ## 🎣 RF4 조과 기록기 v1.0.0 · 정식판 — Windows `.exe`
+
+            러시안 피싱 4(RF4) 조과 창을 60ms 마다 화면 영역만 감지해 순간적으로 잘라 저장하고, Windows 내장 한국어 OCR로 어종·무게·길이를 기록하는 초고속 윈도우 PC 앱입니다.
+
+            ### ⬇️ 다운로드
+            **`rf4-catch-logger.exe`** — 더블클릭으로 바로 실행 (Python 설치 필요 없음 · 검은 콘솔 창 없음 · 순대 퍼그 아이콘)
+
+            ### 🪟 이번 정식판 변경점
+            - **원클릭 `.exe`** — PyInstaller `--onefile --noconsole` · 순대 퍼그 아이콘 · `web/` 리소스 내장 · `data/` 는 `.exe` 옆에 저장(쓰기 불가 시 `%LOCALAPPDATA%\RF4CatchLogger\data`)
+            - **브라우저 탭을 닫으면 5초 뒤 자동 종료** — 탭이 열려 있는 동안 2초마다 `POST /api/ui-ping`, `pagehide` 에서 `sendBeacon('/api/ui-bye')` → 5초 유예 뒤 깔끔하게 종료 (`F5` 새로고침은 1초 안에 다시 연결되므로 종료되지 않음, 15초 동안 ping 이 없어도 종료)
+            - 콘솔 없음(`--noconsole`)에서도 `sys.stdout`/`sys.stderr` 가 `None` 이어도 오류 없이 동작
+
+            ### 🛡️ Windows SmartScreen 안내 (3줄)
+            1. 처음 실행할 때 파란 창 **“Windows의 PC 보호”** 가 뜨면 **`추가 정보`** 를 누릅니다.
+            2. 아래에 나타나는 **`실행`** 버튼을 누릅니다.
+            3. 한 번 실행하면 이후에는 바로 열립니다.
+
+            ### 🔒 안전성 — 공개 소스 · 공개 빌드
+            - 전체 소스 코드는 이 공개 저장소에 있으며, `.exe` 는 GitHub Actions(`windows-latest` · Python 3.12 · PyInstaller)가 이 소스를 그대로 빌드합니다.
+            - 화면 캡처·스냅 이미지·OCR 은 이 PC 안에서만 처리되며 어디에도 업로드되지 않습니다.
+            - 원한다면 [VirusTotal](https://www.virustotal.com/) 에 파일을 올려 검사하거나 소스에서 직접 빌드해 쓰셔도 됩니다.
+
+            ### 🔑 SHA-256
+                        파일 크기: `${{ steps.hash.outputs.size }}` bytes (`${{ steps.hash.outputs.mb }}` MB)
+
+            ---
+            사용법·기능 설명은 [README.md](https://github.com/ind2265-web/rf4-catch-logger-pc#readme) 를 참고하세요.
+          files: dist/rf4-catch-logger.exe
+          fail_on_unmatched_files: true
