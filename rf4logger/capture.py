@@ -47,6 +47,7 @@ from .storage import new_id
 
 POPUP_CHECK_S = 0.060       # 60ms 마다 버튼 영역만 확인
 POPUP_SETTLE_S = 0.32       # 페이드인 후 더 선명한 스냅으로 갱신 / 새 창 판정 안정화
+DEDUP_WINDOW_MS = 8000      # v1.4.5 🔁 같은 수역·어종·무게·길이 자동 조과가 8초 안에 또 들어오면 중복으로 제외
 FLICKER_S = 0.40            # 0.4초 안 깜빡임은 같은 창으로 봄
 F12_POLL_S = 0.50           # F12 스샷 폴더 확인 주기
 SHOT_SETTLE_S = 0.10        # 새 스샷 파일 쓰기 완료 대기
@@ -1527,6 +1528,70 @@ class CaptureEngine:
             "grade": grade,
             "silverEst": silver_est,
         }
+        # v1.4.5 🔁 동일 조과 8초 이내 중복 기록 방지 — 페이드인 중 첫 스냅(popup)과
+        # 자리 잡은 뒤 두 번째 스냅(popup-next)이 같은 조과를 두 번 기록하는 경우를 막는다.
+        # 다른 기록(rid 제외)이 같은 수역·어종·무게·길이로 8초 안에 이미 있으면 이 기록을 버린다.
+        has_catch = (bool(fish) and (weight is not None or length is not None)) or (weight is not None and length is not None)
+        if is_auto and has_catch:
+            dup = None
+            rec_map = rec.get("waterbody") or rec.get("mapId")
+            try:
+                rec_at = int(rec.get("capturedAt") or 0)
+            except (TypeError, ValueError):
+                rec_at = 0
+            with self.store.lock:
+                for other in self.store.records:
+                    if other.get("id") == rid:
+                        continue
+                    if other.get("source") != "auto":
+                        continue
+                    if (other.get("waterbody") or other.get("mapId")) != rec_map:
+                        continue
+                    try:
+                        other_at = int(other.get("capturedAt") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if abs(other_at - rec_at) > DEDUP_WINDOW_MS:
+                        continue
+                    if (other.get("fish") or "") != (fish or ""):
+                        continue
+                    ow = other.get("weightG")
+                    ol = other.get("lengthCm")
+                    same_w = (ow is None and weight is None) or (
+                        ow is not None and weight is not None and float(ow) == float(weight))
+                    same_l = (ol is None and length is None) or (
+                        ol is not None and length is not None and float(ol) == float(length))
+                    if not (same_w and same_l):
+                        continue
+                    dup = dict(other)
+                    break
+            if dup is not None:
+                self._resolve_pending_chime(rid, False)
+                upgraded = False
+                # 첫 스냅이 ‘보정’(fishSnapped=True)이었고 이번 스냅이 정확 일치면 첫 기록을 조용히 승격
+                if dup.get("fishSnapped") and not patch.get("fishSnapped"):
+                    self.store.update_record(dup["id"], {
+                        "fish": patch["fish"],
+                        "fishRaw": patch["fishRaw"],
+                        "fishSnapped": False,
+                        "ocrText": patch["ocrText"],
+                    })
+                    upgraded = True
+                deleted = self.store.delete_record(rid)
+                with self.lock:
+                    if deleted:
+                        self.stats["saves"] = max(0, int(self.stats.get("saves") or 0) - 1)
+                    self.stats["autoSkipped"] = int(self.stats.get("autoSkipped") or 0) + 1
+                parts = [fish or "미상"]
+                if weight is not None:
+                    parts.append(f"{int(weight):,} g")
+                if length is not None:
+                    parts.append(f"{length:g} cm")
+                msg = f"⏭️ 중복 조과 제외 ({' '.join(parts)})"
+                if upgraded:
+                    msg += " — 어종 보정을 첫 기록에 반영"
+                self.log(msg, "warn")
+                return
         if is_auto:
             # v1.4.3 🛠 OCR 로 조과가 확인된 순간에만 알림음을 낸다
             self._resolve_pending_chime(rid, bool(fish or weight is not None or length is not None))
