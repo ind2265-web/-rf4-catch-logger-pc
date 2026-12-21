@@ -92,6 +92,9 @@ const els = {};
   'editCatchDlg', 'editCatchTitle', 'editCatchSub', 'editCatchClose', 'editSnapWrap', 'editSnapImg',
   'editFish', 'speciesList', 'editFishHint', 'editWeight', 'editLength', 'editWaterbody',
   'editAliasNote', 'editCatchSave', 'editCatchCancel',
+  // v1.4.6 💰 오늘 은화 배지 · 📅 일·주·월 기록
+  'mapSilverBadge', 'btnPeriodStats', 'periodDlg', 'periodClose', 'periodOk', 'periodTabDay', 'periodTabWeek',
+  'periodTabMonth', 'periodPrev', 'periodNext', 'periodLabel', 'periodContent',
 ].forEach((id) => { els[id] = $id(id); });
 
 /* RF4 수역(맵) 18곳 — 원본 앱(app.js v2.0.4)의 좌표 범위(bounds)와 지도 이미지 */
@@ -146,6 +149,15 @@ const APP = {
   // v1.3.9 ✏️ 조과 직접 수정 모달 · 252종 어종 자동완성 목록
   editCatchId: null,
   species: null,
+  // v1.4.6 💰 오늘 은화 배지 · 📅 일·주·월 기록
+  allRecords: null,          // /api/records?all=1 — 전체 수역 조과 (개인 일간·주간·월간 기록 합산용)
+  silverEntries: [],         // /api/silver — 은화 기록 (판매 은화 · 어시장 자동 인식 예정)
+  silverToday: 0,
+  periodTab: 'day',          // 'day' | 'week' | 'month'
+  periodDayAnchor: null,     // 선택한 날의 로컬 0시 Date
+  periodWeekAnchor: null,    // 선택한 주의 월요일 Date
+  periodMonth: null,         // { y, m(0-based) }
+  periodSummary: null,
 };
 
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -633,6 +645,8 @@ function onState(s) {
       APP._lastRecords = s.records;
       if (sameIds && els.clipList && els.clipList.children.length === s.records.length) updateClipRowInPlace();
       else renderNotepad();
+      // v1.4.6 📅 주간·월간 기록은 전체 수역 합산 — 조과가 바뀌면 전체 기록도 다시 받아 온다
+      fetchAllRecords();
     }
     // 리포트는 다시 그리되 스크롤 위치는 유지
     const sc = document.querySelector('.report-scroll');
@@ -657,6 +671,7 @@ function onState(s) {
   updateCounts();
   syncMapLayerUI();
   updateMapKingBadge(); // v1.3.8 👑 수역 총 무게 1등 왕관 배지 (내 조과 + 공유 방 조과 · 최근 72시간)
+  updateMapSilverBadge(); // v1.4.6 💰 오늘 은화 배지 (오늘 기록된 은화 · 없으면 오늘 조과 예상 은화)
   // 공유 방 원격 조과가 바뀌면 '다른 사람 조과' 레이어를 다시 그린다
   const peerSig = APP.showPeers ? ((s.room && s.room.remote) || []).map((r) => `${r.id}:${r.x}:${r.y}:${r.waterbody || ''}`).join('|') : '';
   if (peerSig !== APP.lastPeerSig) { APP.lastPeerSig = peerSig; if (APP.showPeers) drawMap(); }
@@ -1080,7 +1095,7 @@ function reportInfoText(model) {
     ` · OCR 자동 인식 (Windows 내장 OCR)`;
 }
 
-function buildReportModel(records, meta) {
+function buildReportModel(records, meta, todaySilver) {
   const list = (records || []).filter(Boolean);
   const total = list.length;
   let totalW = 0, withW = 0, maxW = null;
@@ -1118,7 +1133,8 @@ function buildReportModel(records, meta) {
     meta: { ...(meta || {}) },
     total, withW, hasWeight: withW > 0,
     kpi: { total, totalW: withW ? totalW : null, avgW: withW ? totalW / withW : null, maxW, speciesCount,
-           silverEst: withSilver ? totalSilver : null, withSilver },
+           silverEst: withSilver ? totalSilver : null, withSilver,
+           todaySilver: { amount: Number((todaySilver || {}).amount) || 0, actual: !!(todaySilver || {}).actual } },
     speciesRows, speciesTotal: totalRow,
     timeRows, timeUnknown, timeTotal: totalRow,
     maxSpeciesCount: speciesRows.reduce((m, r) => Math.max(m, r.count), 0),
@@ -1127,9 +1143,20 @@ function buildReportModel(records, meta) {
   };
 }
 
+function reportTodaySilverTitle(model) {
+  const t = (model && model.kpi && model.kpi.todaySilver) || { amount: 0, actual: false };
+  if (!(t.amount > 0)) return '오늘 기록된 은화가 없습니다 — 어시장 판매 은화 기록 또는 오늘 조과의 예상 은화';
+  return t.actual
+    ? `오늘 판매 은화 기록 합계 ${fmtSilverNum(t.amount)} 은화`
+    : `오늘 조과 기준 예상 은화 ${fmtSilverNum(t.amount)} 은화 (근사치)`;
+}
+
 function reportKpiItems(model) {
   const k = model.kpi;
+  const t = k.todaySilver || { amount: 0, actual: false };
   return [
+    { label: '오늘 은화', num: fmtSilverNum(t.amount), unit: '은화', today: true,
+      sub: t.amount > 0 ? (t.actual ? '판매 기록' : '조과 예상') : '기록 없음' },
     { label: '총 마릿수', num: fmtInt(k.total), unit: '마리' },
     { label: '총 무게', num: k.totalW != null ? fmtInt(k.totalW) : null, unit: 'g' },
     { label: '평균 무게', num: k.avgW != null ? fmtInt(k.avgW) : null, unit: 'g' },
@@ -1147,10 +1174,10 @@ function reportChartBoxHeight(model) {
 function renderReport() {
   const s = APP.state; if (!s || !els.reportPaper) return;
   const meta = reportMeta();
-  const model = buildReportModel(s.records || [], meta);
+  const model = buildReportModel(s.records || [], meta, todaySilverInfo());
   APP.reportModel = model;
   const kpiHtml = reportKpiItems(model).map((it) =>
-    `<div class="rp-kpi${it.silver ? ' rp-kpi-silver' : ''}"><div class="rp-kpi-k">${it.silver ? '<i class="silver-coin" aria-hidden="true"></i>' : ''}${esc(it.label)}</div><div class="rp-kpi-v">${it.num == null ? '—' : `${esc(it.num)} <small>${esc(it.unit)}</small>`}</div></div>`
+    `<div class="rp-kpi${it.today ? ' rp-kpi-today' : ''}${it.silver ? ' rp-kpi-silver' : ''}"${it.today ? ` title="${esc(reportTodaySilverTitle(model))}"` : ''}><div class="rp-kpi-k">${(it.silver || it.today) ? '<i class="silver-coin" aria-hidden="true"></i>' : ''}${esc(it.label)}</div><div class="rp-kpi-v">${it.num == null ? '—' : `${esc(it.num)} <small>${esc(it.unit)}</small>`}</div>${it.today ? `<div class="rp-kpi-sub">${esc(it.sub || '')}</div>` : ''}</div>`
   ).join('');
   const spBody = model.speciesRows.length
     ? model.speciesRows.map((r) => `<tr><td class="l" title="${esc(r.label)}">${esc(r.label)}</td><td class="r">${esc(fmtInt(r.count))}</td><td class="r">${esc(fmtPct(r.pct))}</td><td class="r">${esc(fmtGramCell(r.wCount ? r.wSum : null))}</td><td class="r">${esc(fmtGramCell(r.avgW))}</td><td class="r">${esc(fmtGramCell(r.maxW))}</td></tr>`).join('')
@@ -1687,13 +1714,15 @@ function buildReportCanvas(model, scale) {
   ctx.fillText(reportInfoText(model), L.M + 4, iy + L.INFO_H / 2 + 0.5, W - (L.M + 4) * 2);
   let y = iy + L.INFO_H + L.KPI_GAP;
   const kx = L.M, kw = W - L.M * 2, kh = L.KPI_H, kgx = L.KPI_GAP_X;
-  // v1.3.1 🐾 KPI 6종 — 파스텔 스티커 카드 (둥근 모서리 + 점선 테두리 + 은은한 그림자)
+  // v1.4.6 🐾 KPI 7종 — 파스텔 스티커 카드 (첫 장은 강조된 '오늘 은화') + 점선 테두리 + 은은한 그림자
   const kpiItems = reportKpiItems(model);
   const cardW = (kw - kgx * (kpiItems.length - 1)) / kpiItems.length;
+  let pastelIdx = 0;
   kpiItems.forEach((it, i) => {
     const px = kx + i * (cardW + kgx);
-    const pale = KPI_PASTEL[i % KPI_PASTEL.length];
-    const isSilver = !!it.silver;
+    const isToday = !!it.today;
+    const pale = isToday ? ['#fff3c9', '#ffd75e'] : KPI_PASTEL[pastelIdx++ % KPI_PASTEL.length];
+    const isSilver = !!it.silver || isToday;
     const kg = ctx.createLinearGradient(0, y, 0, y + kh);
     kg.addColorStop(0, pale[0]); kg.addColorStop(1, pale[1]);
     ctx.save();
@@ -1701,35 +1730,43 @@ function buildReportCanvas(model, scale) {
     roundRect(ctx, px, y, cardW, kh, 14); ctx.fillStyle = kg; ctx.fill();
     ctx.restore();
     roundRect(ctx, px + 0.5, y + 0.5, cardW - 1, kh - 1, 14);
-    ctx.setLineDash([5, 3]); ctx.strokeStyle = isSilver ? '#b9c6d8' : '#eed6b4'; ctx.lineWidth = 1.15; ctx.stroke(); ctx.setLineDash([]);
+    ctx.setLineDash(isToday ? [] : [5, 3]); ctx.strokeStyle = isToday ? '#e0a21a' : isSilver ? '#b9c6d8' : '#eed6b4'; ctx.lineWidth = isToday ? 1.5 : 1.15; ctx.stroke(); ctx.setLineDash([]);
     const cx = px + cardW / 2;
-    ctx.font = rpCuteFont(12); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     if (isSilver) {
-      // 🥈 총 예상 은화 — 라벨 옆 메탈릭 실버 코인 + 쿨 슬레이트 실버 글씨
-      ctx.fillStyle = REPORT_COLOR.silverTextMute;
-      const lw = ctx.measureText(it.label).width, cd = 11, cg = 4, total = cd + cg + lw;
+      // 🥈 오늘 은화 · 총 예상 은화 — 라벨 옆 메탈릭 실버 코인 + 쿨 슬레이트(오늘 은화는 골드 잉크) 글씨
+      ctx.font = rpCuteFont(isToday ? 11.5 : 12);
+      ctx.fillStyle = isToday ? '#7a4a05' : REPORT_COLOR.silverTextMute;
+      const lw = ctx.measureText(it.label).width, cd = isToday ? 10 : 11, cg = isToday ? 3 : 4, total = cd + cg + lw;
       const lx0 = cx - total / 2;
-      drawSilverCoin(ctx, lx0 + cd / 2, y + 19, cd);
+      drawSilverCoin(ctx, lx0 + cd / 2, y + (isToday ? 17 : 19), cd);
       ctx.textAlign = 'left';
-      ctx.fillText(it.label, lx0 + cd + cg, y + 19.5);
+      ctx.fillText(it.label, lx0 + cd + cg, y + (isToday ? 17.5 : 19.5));
       ctx.textAlign = 'center';
-      ctx.fillStyle = REPORT_COLOR.silverText;
+      ctx.fillStyle = isToday ? '#7a3f05' : REPORT_COLOR.silverText;
     } else {
-      ctx.fillStyle = REPORT_COLOR.kpiLabel;
+      ctx.font = rpCuteFont(12); ctx.fillStyle = REPORT_COLOR.kpiLabel;
       ctx.fillText(it.label, cx, y + 19.5);
       ctx.fillStyle = REPORT_COLOR.kpiValue;
     }
+    const valY = isToday ? y + 39 : y + 44;
+    const valSize = isToday ? 17 : 19;
     if (it.num == null) {
-      ctx.font = rpFont(800, 19); ctx.fillText('—', cx, y + 44);
+      ctx.font = rpFont(800, valSize); ctx.fillText('—', cx, valY);
     } else {
-      ctx.font = rpFont(800, 19);
+      ctx.font = rpFont(800, valSize);
       const nw = ctx.measureText(it.num).width;
-      ctx.font = rpFont(700, 12);
+      ctx.font = rpFont(700, isToday ? 11 : 12);
       const uw = it.unit ? ctx.measureText(' ' + it.unit).width : 0;
       const sx = cx - (nw + uw) / 2;
       ctx.textAlign = 'left';
-      ctx.font = rpFont(800, 19); ctx.fillText(it.num, sx, y + 44);
-      if (it.unit) { ctx.font = rpFont(700, 12); ctx.fillStyle = isSilver ? REPORT_COLOR.silverTextMute : REPORT_COLOR.kpiValue; ctx.fillText(' ' + it.unit, sx + nw, y + 45); }
+      ctx.font = rpFont(800, valSize); ctx.fillText(it.num, sx, valY);
+      if (it.unit) { ctx.font = rpFont(700, isToday ? 11 : 12); ctx.fillStyle = isToday ? '#9a5b06' : isSilver ? REPORT_COLOR.silverTextMute : REPORT_COLOR.kpiValue; ctx.fillText(' ' + it.unit, sx + nw, valY + 1); }
+      ctx.textAlign = 'center';
+    }
+    if (isToday && it.sub) {
+      ctx.font = rpFont(700, 9.5); ctx.fillStyle = '#9a5b06'; ctx.textAlign = 'center';
+      ctx.fillText(it.sub, cx, y + 55);
     }
   });
   y += kh + 18;
@@ -3126,6 +3163,347 @@ async function pickMonitor(idx) {
 }
 
 /* --------------------------------------------------------------------------
+   8-b) v1.4.6 💰 오늘 은화 배지 · 📅 일·주·월 기록 (모든 수역 합산 · 로컬 시간대)
+   -------------------------------------------------------------------------- */
+const PERIOD_WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const PERIOD_TOP_N = 5;
+const PERIOD_DAY_BUCKETS = ['00~04시', '04~08시', '08~12시', '12~16시', '16~20시', '20~24시'];
+
+/* 주간은 월요일 00:00 ~ 다음 월요일 00:00 (일요일은 그 주의 마지막 날) */
+function periodStartOfWeek(d) {
+  const base = d instanceof Date ? d : new Date(d);
+  const x = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  const diff = (x.getDay() + 6) % 7; // 월=0 … 일=6
+  x.setDate(x.getDate() - diff);
+  return x;
+}
+function periodAddDays(d, n) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+}
+function periodWeekLabel(start) {
+  const end = periodAddDays(start, 6);
+  const a = `${start.getFullYear()}.${pad2(start.getMonth() + 1)}.${pad2(start.getDate())}(${PERIOD_WEEKDAYS[start.getDay()]})`;
+  const b = start.getFullYear() === end.getFullYear()
+    ? `${pad2(end.getMonth() + 1)}.${pad2(end.getDate())}(${PERIOD_WEEKDAYS[end.getDay()]})`
+    : `${end.getFullYear()}.${pad2(end.getMonth() + 1)}.${pad2(end.getDate())}(${PERIOD_WEEKDAYS[end.getDay()]})`;
+  return `${a} ~ ${b}`;
+}
+function periodWeekRange(anchor) {
+  const start = periodStartOfWeek(anchor || new Date());
+  const end = periodAddDays(start, 7);
+  return { start, end, startMs: start.getTime(), endMs: end.getTime(), label: periodWeekLabel(start) };
+}
+/* 일간은 그 날 로컬 00:00 ~ 다음 날 00:00 — 라벨 YYYY.MM.DD(요일) */
+function periodDayRange(anchor) {
+  const base = anchor instanceof Date ? anchor : (anchor != null ? new Date(anchor) : new Date());
+  const start = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  const end = new Date(base.getFullYear(), base.getMonth(), base.getDate() + 1);
+  return {
+    start, end, startMs: start.getTime(), endMs: end.getTime(),
+    label: `${start.getFullYear()}.${pad2(start.getMonth() + 1)}.${pad2(start.getDate())}(${PERIOD_WEEKDAYS[start.getDay()]})`,
+  };
+}
+function periodMonthRange(y, m) {
+  const first = new Date(y, m, 1);
+  const end = new Date(y, m + 1, 1);
+  const lastDay = new Date(y, m + 1, 0).getDate();
+  return {
+    start: first, end, startMs: first.getTime(), endMs: end.getTime(),
+    label: `${first.getFullYear()}년 ${first.getMonth() + 1}월`,
+    year: first.getFullYear(), month: first.getMonth(), days: lastDay,
+  };
+}
+function periodEntryMs(e) {
+  const t = e && e.ts != null ? +e.ts : NaN;
+  if (Number.isFinite(t) && t > 0) return t;
+  const d = e && e.date ? new Date(String(e.date) + 'T00:00:00') : null;
+  return d && !isNaN(d) ? d.getTime() : NaN;
+}
+function fmtPeriodWeight(g) {
+  const v = +g;
+  if (!Number.isFinite(v) || v <= 0) return { num: '0', unit: 'g', title: '0 g' };
+  if (v >= 1000) return { num: (v / 1000).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }), unit: 'kg', title: `${fmtInt(v)} g` };
+  return { num: fmtInt(v), unit: 'g', title: `${fmtInt(v)} g` };
+}
+function fmtSilverNum(n) {
+  const v = +n;
+  if (!Number.isFinite(v) || v <= 0) return '0';
+  if (Math.abs(v - Math.round(v)) < 0.05) return fmtInt(v);
+  return (+v.toFixed(1)).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+}
+
+/* 한 기간(주간/월간)의 내 조과 요약 — records(전체 수역) + silverEntries 를 받아 계산한다 */
+function buildPeriodSummary(records, silverEntries, startMs, endMs, opts) {
+  opts = opts || {};
+  const allRecs = Array.isArray(records) ? records : [];
+  const allEnts = Array.isArray(silverEntries) ? silverEntries : [];
+  const recs = allRecs.filter((r) => {
+    const t = r && r.capturedAt != null ? +r.capturedAt : NaN;
+    return Number.isFinite(t) && t >= startMs && t < endMs;
+  });
+  const ents = allEnts.filter((e) => {
+    const t = periodEntryMs(e);
+    return Number.isFinite(t) && t >= startMs && t < endMs;
+  });
+  const useActualSilver = ents.length > 0;
+  const sumEnts = (list) => list.reduce((s, e) => s + (Number.isFinite(+e.amount) ? +e.amount : 0), 0);
+  const sumEst = (list) => list.reduce((s, r) => s + (r && r.silverEst != null && Number.isFinite(+r.silverEst) ? +r.silverEst : 0), 0);
+  const actualSilver = sumEnts(ents);
+  const estimatedSilver = sumEst(recs);
+  const silver = useActualSilver ? actualSilver : estimatedSilver;
+
+  let totalWeightG = 0;
+  let weightCount = 0;
+  const speciesMap = new Map();
+  const wbMap = new Map();
+  for (const r of recs) {
+    const w = r.weightG != null && Number.isFinite(+r.weightG) && +r.weightG > 0 ? +r.weightG : 0;
+    if (w > 0) { totalWeightG += w; weightCount += 1; }
+    const name = String(r.fish || r.fishRaw || '').trim() || '미상';
+    const sp = speciesMap.get(name) || { name, count: 0, weightG: 0 };
+    sp.count += 1; sp.weightG += w;
+    speciesMap.set(name, sp);
+    const wbId = String(r.waterbody || '');
+    const wbName = r.waterbodyName || ((RF4_MAP_BY_ID.get(wbId) || {}).ko) || wbId || '수역 미지정';
+    const wbKey = wbId || wbName;
+    const wb = wbMap.get(wbKey) || { id: wbId, name: wbName, count: 0, weightG: 0 };
+    wb.count += 1; wb.weightG += w;
+    wbMap.set(wbKey, wb);
+  }
+  const count = recs.length;
+  const topSpecies = Array.from(speciesMap.values())
+    .sort((a, b) => b.count - a.count || b.weightG - a.weightG || a.name.localeCompare(b.name, 'ko'))
+    .slice(0, PERIOD_TOP_N)
+    .map((s) => ({ name: s.name, count: s.count, weightG: s.weightG, pct: count ? (s.count * 100 / count) : 0 }));
+  const waterbodyList = Array.from(wbMap.values())
+    .sort((a, b) => b.count - a.count || b.weightG - a.weightG || a.name.localeCompare(b.name, 'ko'));
+  const topWaterbody = waterbodyList[0] || null;
+
+  /* 기간별 내역 — 일간: 4시간 단위 6구간(00~04시 … 20~24시) · 주간: 월~일 7일 · 월간: 1주차(1~7일) ~ 5주차(29~말일) */
+  const nowMs = opts.nowMs != null ? opts.nowMs : Date.now();
+  const todayStr = dateOf(nowMs);
+  const breakdown = [];
+  const bucketSilver = (aMs, bMs) => {
+    const subRecs = recs.filter((r) => { const t = +r.capturedAt; return t >= aMs && t < bMs; });
+    const subEnts = ents.filter((e) => { const t = periodEntryMs(e); return t >= aMs && t < bMs; });
+    return { count: subRecs.length, silver: useActualSilver ? sumEnts(subEnts) : sumEst(subRecs) };
+  };
+  if (opts.tab === 'day') {
+    const sd = new Date(startMs);
+    const y = sd.getFullYear(), m = sd.getMonth(), d = sd.getDate();
+    for (let i = 0; i < 6; i += 1) {
+      const a = new Date(y, m, d, i * 4, 0, 0, 0);
+      const b = i === 5 ? new Date(y, m, d + 1, 0, 0, 0, 0) : new Date(y, m, d, (i + 1) * 4, 0, 0, 0);
+      const aMs = a.getTime(), bMs = b.getTime();
+      const bs = bucketSilver(aMs, bMs);
+      breakdown.push({
+        key: 'h' + i, label: PERIOD_DAY_BUCKETS[i], sub: '',
+        startMs: aMs, endMs: bMs, count: bs.count, silver: bs.silver, isToday: nowMs >= aMs && nowMs < bMs,
+      });
+    }
+  } else if (opts.tab === 'month') {
+    const sd = new Date(startMs);
+    const y = sd.getFullYear(), m = sd.getMonth();
+    const lastDay = new Date(y, m + 1, 0).getDate();
+    let wk = 1;
+    for (let d = 1; d <= lastDay; d += 7, wk += 1) {
+      const a = new Date(y, m, d);
+      const b = new Date(y, m, Math.min(d + 7, lastDay + 1));
+      const d2 = new Date(y, m, Math.min(d + 6, lastDay));
+      const aMs = a.getTime(), bMs = b.getTime();
+      const bs = bucketSilver(aMs, bMs);
+      breakdown.push({
+        key: 'w' + wk, label: `${wk}주차`, sub: `${pad2(a.getMonth() + 1)}.${pad2(a.getDate())} ~ ${pad2(d2.getMonth() + 1)}.${pad2(d2.getDate())}`,
+        startMs: aMs, endMs: bMs, count: bs.count, silver: bs.silver, isToday: nowMs >= aMs && nowMs < bMs,
+      });
+    }
+  } else {
+    for (let i = 0; i < 7; i += 1) {
+      const a = periodAddDays(new Date(startMs), i);
+      const b = periodAddDays(a, 1);
+      const aMs = a.getTime(), bMs = b.getTime();
+      const bs = bucketSilver(aMs, bMs);
+      breakdown.push({
+        key: dateOf(aMs), label: `${pad2(a.getMonth() + 1)}.${pad2(a.getDate())}`, sub: PERIOD_WEEKDAYS[a.getDay()],
+        startMs: aMs, endMs: bMs, count: bs.count, silver: bs.silver, isToday: dateOf(aMs) === todayStr,
+      });
+    }
+  }
+  const maxBar = breakdown.reduce((mx, b) => Math.max(mx, b.count), 0);
+  for (const b of breakdown) b.pct = maxBar ? (b.count * 100 / maxBar) : 0;
+
+  return {
+    startMs, endMs, count, totalWeightG, weightCount,
+    silver, silverIsEstimate: !useActualSilver, silverActual: actualSilver, silverEstimated: estimatedSilver,
+    topSpecies, waterbodyList, topWaterbody, breakdown, records: recs, entries: ents,
+  };
+}
+
+/* 오늘의 은화 — 오늘 날짜 은화 기록(/api/silver)이 있으면 그 합계, 없으면 오늘 조과의 예상 은화 합계 */
+function todaySilverInfo(nowMs) {
+  const today = dateOf(nowMs != null ? nowMs : Date.now());
+  const ents = (APP.silverEntries || []).filter((e) => (e.date || dateOf(e.ts)) === today);
+  if (ents.length) {
+    return { amount: ents.reduce((s, e) => s + (Number.isFinite(+e.amount) ? +e.amount : 0), 0), actual: true, today };
+  }
+  const recs = (APP.allRecords || []).filter((r) => r && r.capturedAt != null && dateOf(r.capturedAt) === today);
+  return {
+    amount: recs.reduce((s, r) => s + (r.silverEst != null && Number.isFinite(+r.silverEst) ? +r.silverEst : 0), 0),
+    actual: false, today,
+  };
+}
+
+function updateMapSilverBadge() {
+  const el = els.mapSilverBadge;
+  if (!el) return;
+  const info = todaySilverInfo();
+  const n = Math.round((info.amount || 0) * 10) / 10;
+  el.textContent = `💰 오늘 ${fmtSilverNum(n)} 은화`;
+  el.classList.toggle('zero', !(n > 0));
+  el.title = n > 0
+    ? `오늘 은화 ${fmtSilverNum(n)} 은화${info.actual ? ' (오늘 기록)' : ' (조과 기록 기준 예상 근사치)'} — 눌러서 오늘 일간 기록 보기`
+    : '오늘 기록된 은화가 없습니다 — 눌러서 오늘 일간 기록 보기';
+}
+
+/* 리포트(하단) 다시 그리기 — 스크롤 위치 유지 (오늘 은화 카드 갱신용) */
+function rerenderReportKeepingScroll() {
+  if (!els.reportPaper) return;
+  const sc = document.querySelector('.report-scroll');
+  const scTop = sc ? sc.scrollTop : 0;
+  renderReport();
+  if (sc) sc.scrollTop = scTop;
+}
+
+function periodTabOf(v) {
+  return v === 'week' ? 'week' : (v === 'month' ? 'month' : 'day');
+}
+
+function renderPeriod() {
+  const tab = periodTabOf(APP.periodTab);
+  if (els.periodTabDay) els.periodTabDay.setAttribute('aria-selected', tab === 'day' ? 'true' : 'false');
+  if (els.periodTabWeek) els.periodTabWeek.setAttribute('aria-selected', tab === 'week' ? 'true' : 'false');
+  if (els.periodTabMonth) els.periodTabMonth.setAttribute('aria-selected', tab === 'month' ? 'true' : 'false');
+  if (!APP.periodDayAnchor) APP.periodDayAnchor = periodDayRange(new Date()).start;
+  if (!APP.periodWeekAnchor) APP.periodWeekAnchor = periodStartOfWeek(new Date());
+  if (!APP.periodMonth) { const n = new Date(); APP.periodMonth = { y: n.getFullYear(), m: n.getMonth() }; }
+  const range = tab === 'day' ? periodDayRange(APP.periodDayAnchor)
+    : tab === 'month' ? periodMonthRange(APP.periodMonth.y, APP.periodMonth.m)
+      : periodWeekRange(APP.periodWeekAnchor);
+  const navWord = tab === 'day' ? ['날', '일'] : (tab === 'month' ? ['달', '월'] : ['주', '주']);
+  if (els.periodPrev) { els.periodPrev.textContent = `‹ 이전 ${navWord[0]}`; els.periodPrev.title = `이전 ${navWord[0]}`; }
+  if (els.periodNext) { els.periodNext.textContent = `다음 ${navWord[0]} ›`; els.periodNext.title = `다음 ${navWord[0]}`; }
+  if (els.periodLabel) els.periodLabel.textContent = range.label;
+  const sum = buildPeriodSummary(APP.allRecords || [], APP.silverEntries || [], range.startMs, range.endMs, { tab });
+  APP.periodSummary = sum;
+  if (!els.periodContent) return;
+
+  const w = fmtPeriodWeight(sum.totalWeightG);
+  const topHtml = sum.topSpecies.length
+    ? sum.topSpecies.map((sp, i) => (
+      `<div class="period-top-row"><span class="pt-rank">${i + 1}</span>` +
+      `<b class="pt-name" title="${esc(sp.name)}">${esc(sp.name)}</b>` +
+      `<span class="pt-meta">${esc(fmtInt(sp.count))}마리 · ${esc(fmtWeightShort(sp.weightG) || '—')}</span>` +
+      `<span class="pt-bar"><i style="width:${Math.max(0, Math.min(100, sp.pct)).toFixed(1)}%"></i></span>` +
+      `<span class="pt-pct">${esc(fmtPct(sp.pct))}</span></div>`
+    )).join('')
+    : `<div class="period-empty">이 기간에는 아직 잡힌 물고기가 없어요 🐾</div>`;
+  const rowsHtml = sum.breakdown.map((b) => (
+    `<div class="period-row${b.isToday ? ' today' : ''}${b.count ? '' : ' zero'}">` +
+    `<span class="pr-date">${esc(b.label)}</span><span class="pr-day">${esc(b.sub)}</span>` +
+    `<span class="pr-count">${esc(fmtInt(b.count))}마리</span>` +
+    `<span class="pr-silver"><i class="silver-coin" aria-hidden="true"></i>${esc(fmtSilverNum(b.silver))}</span>` +
+    `<span class="pr-bar"><i style="width:${Math.max(0, Math.min(100, b.pct)).toFixed(1)}%"></i></span></div>`
+  )).join('');
+  /* 일간 탭 — 그 날 은화 기록(/api/silver)이 있으면 시간·금액·메모를 작게 나열 */
+  const dayEntriesHtml = (tab === 'day' && sum.entries.length)
+    ? `<div class="period-sec"><h3 class="period-sec-title">은화 기록 (${sum.entries.length}건)</h3><div class="period-silver-list">` +
+      sum.entries.slice().sort((a, b) => periodEntryMs(a) - periodEntryMs(b)).map((e) => {
+        const t = periodEntryMs(e);
+        const hhmm = Number.isFinite(t) ? `${pad2(new Date(t).getHours())}:${pad2(new Date(t).getMinutes())}` : (e.date || '');
+        return `<div class="period-silver-row"><span class="ps-time">${esc(hhmm)}</span>` +
+          `<span class="ps-amt"><i class="silver-coin" aria-hidden="true"></i>${esc(fmtSilverNum(e.amount))} 은화</span>` +
+          `<span class="ps-note" title="${esc(e.note || '')}">${esc(e.note || (e.source === 'auto' ? '어시장 판매' : '직접 기록'))}</span></div>`;
+      }).join('') + `</div></div>`
+    : '';
+  const breakdownTitle = tab === 'day' ? '시간대별 내역 (4시간 단위)' : '기간별 내역';
+  const wbName = sum.topWaterbody ? sum.topWaterbody.name : '—';
+  els.periodContent.innerHTML =
+    `<div class="period-kpis">` +
+      `<div class="period-kpi p1"><div class="period-kpi-k">총 조과</div><div class="period-kpi-v">${esc(fmtInt(sum.count))} <small>마리</small></div></div>` +
+      `<div class="period-kpi p2"><div class="period-kpi-k">총 무게</div><div class="period-kpi-v" title="${esc(w.title)}">${esc(w.num)} <small>${esc(w.unit)}</small></div></div>` +
+      `<div class="period-kpi p3"><div class="period-kpi-k"><i class="silver-coin" aria-hidden="true"></i>은화 합계</div><div class="period-kpi-v">${esc(fmtSilverNum(sum.silver))} <small>은화</small></div><div class="period-kpi-sub">${sum.silverIsEstimate ? '조과 기록 기준 예상' : '판매 은화 기록'}</div></div>` +
+      `<div class="period-kpi p4"><div class="period-kpi-k">주요 수역</div><div class="period-kpi-v period-kpi-wb" title="${esc(wbName)}">${esc(wbName)}</div><div class="period-kpi-sub">${sum.topWaterbody ? esc(fmtInt(sum.topWaterbody.count)) + '마리' : '기록 없음'}</div></div>` +
+    `</div>` +
+    `<div class="period-sec"><h3 class="period-sec-title">최다 어종 TOP 5</h3><div class="period-top">${topHtml}</div></div>` +
+    `<div class="period-sec"><h3 class="period-sec-title">${breakdownTitle}</h3><div class="period-rows">${rowsHtml}</div></div>` +
+    dayEntriesHtml;
+}
+
+async function fetchAllRecords() {
+  try {
+    const res = await fetch('/api/records?all=1', { cache: 'no-store' });
+    if (!res.ok) return;
+    const obj = await res.json();
+    if (obj && obj.ok && Array.isArray(obj.records)) {
+      APP.allRecords = obj.records;
+      updateMapSilverBadge();
+      if (els.periodDlg && els.periodDlg.open) renderPeriod();
+      rerenderReportKeepingScroll(); // 리포트 '오늘 은화' — 오늘 조과 예상 은화도 함께 갱신
+    }
+  } catch (e) { /* 서버가 먼저 꺼졌을 때는 조용히 넘어감 */ }
+}
+
+async function fetchSilver() {
+  try {
+    const res = await fetch('/api/silver', { cache: 'no-store' });
+    if (!res.ok) return;
+    const obj = await res.json();
+    if (obj && obj.ok) {
+      APP.silverEntries = Array.isArray(obj.entries) ? obj.entries : [];
+      APP.silverToday = Number(obj.todayTotal) || 0;
+      updateMapSilverBadge();
+      if (els.periodDlg && els.periodDlg.open) renderPeriod();
+      rerenderReportKeepingScroll(); // 리포트 KPI '오늘 은화' 갱신
+    }
+  } catch (e) { /* 조용히 넘어감 */ }
+}
+
+function setPeriodTab(tab) {
+  APP.periodTab = periodTabOf(tab);
+  renderPeriod();
+}
+
+function periodNav(delta) {
+  const tab = periodTabOf(APP.periodTab);
+  const step = delta < 0 ? -1 : 1;
+  if (tab === 'day') {
+    const cur = APP.periodDayAnchor || periodDayRange(new Date()).start;
+    APP.periodDayAnchor = periodAddDays(cur, step);
+  } else if (tab === 'month') {
+    const cur = APP.periodMonth || (() => { const n = new Date(); return { y: n.getFullYear(), m: n.getMonth() }; })();
+    const d = new Date(cur.y, cur.m + step, 1);
+    APP.periodMonth = { y: d.getFullYear(), m: d.getMonth() };
+  } else {
+    const cur = APP.periodWeekAnchor || periodStartOfWeek(new Date());
+    APP.periodWeekAnchor = periodAddDays(cur, step * 7);
+  }
+  renderPeriod();
+}
+
+async function openPeriod(tab) {
+  APP.periodTab = periodTabOf(tab == null ? APP.periodTab : tab);
+  // 열 때는 항상 오늘 · 이번 주 · 이번 달부터 보여 준다
+  const n = new Date();
+  APP.periodDayAnchor = periodDayRange(n).start;
+  APP.periodWeekAnchor = periodStartOfWeek(n);
+  APP.periodMonth = { y: n.getFullYear(), m: n.getMonth() };
+  renderPeriod();
+  if (els.periodDlg && !els.periodDlg.open) els.periodDlg.showModal();
+  await Promise.all([fetchAllRecords(), fetchSilver()]);
+  renderPeriod();
+}
+
+/* --------------------------------------------------------------------------
    9) 이벤트 연결 · 초기화
    -------------------------------------------------------------------------- */
 function bindEvents() {
@@ -3190,6 +3568,17 @@ function bindEvents() {
   els.helpClose && els.helpClose.addEventListener('click', () => els.helpDlg.close());
   els.helpOk && els.helpOk.addEventListener('click', () => els.helpDlg.close());
 
+  // v1.4.6 💰 오늘 은화 배지 · 📅 일·주·월 기록
+  els.mapSilverBadge && els.mapSilverBadge.addEventListener('click', () => openPeriod('day'));
+  els.btnPeriodStats && els.btnPeriodStats.addEventListener('click', () => openPeriod(APP.periodTab || 'day'));
+  els.periodClose && els.periodClose.addEventListener('click', () => els.periodDlg.close());
+  els.periodOk && els.periodOk.addEventListener('click', () => els.periodDlg.close());
+  els.periodTabDay && els.periodTabDay.addEventListener('click', () => setPeriodTab('day'));
+  els.periodTabWeek && els.periodTabWeek.addEventListener('click', () => setPeriodTab('week'));
+  els.periodTabMonth && els.periodTabMonth.addEventListener('click', () => setPeriodTab('month'));
+  els.periodPrev && els.periodPrev.addEventListener('click', () => periodNav(-1));
+  els.periodNext && els.periodNext.addEventListener('click', () => periodNav(1));
+
   els.clipDlgClose && els.clipDlgClose.addEventListener('click', () => els.clipDlg.close());
   els.clipDlg && els.clipDlg.addEventListener('click', (e) => { if (e.target === els.clipDlg) els.clipDlg.close(); });
 
@@ -3237,7 +3626,7 @@ function bindEvents() {
   const unlockSound = () => { SOUND.ensureCtx(); };
   ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => window.addEventListener(ev, unlockSound, { passive: true }));
   // 대화상자 바깥 클릭으로 닫기
-  [els.settingsDlg, els.helpDlg, els.soundDlg, els.confirmDlg, els.roomDlg, els.monitorDlg, els.editCatchDlg].forEach((dlg) => {
+  [els.settingsDlg, els.helpDlg, els.soundDlg, els.confirmDlg, els.roomDlg, els.monitorDlg, els.editCatchDlg, els.periodDlg].forEach((dlg) => {
     if (!dlg) return;
     dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
   });
@@ -3251,6 +3640,10 @@ function init() {
   loadActiveSpots(false);
   setInterval(() => loadActiveSpots(false), 5 * 60 * 1000);
   loadSpeciesList(false); // v1.3.9 ✏️ 조과 직접 수정 — 252종 어종 자동완성 미리 받아 둔다
+  // v1.4.6 💰 오늘 은화 배지 · 📅 주간·월간 기록 — 전체 수역 조과와 은화 기록을 받아 둔다
+  fetchAllRecords();
+  fetchSilver();
+  setInterval(fetchSilver, 15000);
   pollState();
   setInterval(pollState, POLL_MS);
   // v1.0.0 🪟 .exe 자동 종료 — 탭이 열려 있는 동안 ui-ping, 탭을 닫으면 ui-bye (F5 새로고침은 다시 ping 해 살아남는다)
@@ -3273,6 +3666,11 @@ function init() {
     gradeTokens, gradePillsHtml, fmtSilver, silverHtml, reportKpiItems, clipRowHtml,
     REPORT_BUCKETS, reportBucketHour, reportBucketIndex, reportBucketKey, RP_LAYOUT, reportCanvasHeight, drawTimeChart,
     uiPing, uiBye,
+    // v1.4.6 💰 오늘 은화 배지 · 📅 일·주·월 기록
+    openPeriod, renderPeriod, setPeriodTab, periodNav, fetchAllRecords, fetchSilver,
+    updateMapSilverBadge, todaySilverInfo, buildPeriodSummary, periodStartOfWeek, periodWeekRange,
+    periodDayRange, periodMonthRange, periodWeekLabel, fmtPeriodWeight, fmtSilverNum,
+    PERIOD_WEEKDAYS, PERIOD_DAY_BUCKETS, PERIOD_TOP_N, reportTodaySilverTitle,
   };
 }
 

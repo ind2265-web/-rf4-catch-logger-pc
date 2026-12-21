@@ -8,6 +8,7 @@
 <meta name="description" content="러시안 피싱 4(RF4) 조과 창을 60ms 마다 화면 영역만 픽셀 감지해 순간적으로 잘라 저장하고 Windows 내장 한국어 OCR로 어종·무게·길이를 기록하는 초고속 윈도우 PC 네이티브 조과 기록기">
 <link rel="icon" type="image/png" href="assets/sundae-favicon.png">
 <!-- v1.0.0 🪟 정식판 — 윈도우 .exe(검은 콘솔 창 없음 · 순대 아이콘) · 브라우저 탭을 닫으면 5초 뒤 자동 종료(ui-ping / ui-bye) -->
+<!-- v1.4.6 💰 오늘 은화 배지(#mapSilverBadge) · 📅 일·주·월 기록(#periodDlg — 일간 · 주간 월~일 · 월간 1~말일 · 전체 수역 합산) · 리포트 KPI '오늘 은화' -->
 <!-- v1.4.2 ✨ 자동 해상도 + RF4 21종 해상도 전체 — #selPreset · #setPreset 첫 항목 '✨ 자동 (모니터 맞춤)' 기본 선택, 16:9 · 16:10 · 4:3·5:4·5:3 · 21:9 묶음 -->
 <!-- v1.4.1 📖 사용법 창 — 한눈에 보는 1·2·3·4 가이드 이미지(assets/help-guide.png) + 4줄 요약 + 1줄 개인정보 안내 -->
 <!-- v1.4.0 🗺️ 로딩 화면 수역 자동 전환 — 위·아래 어두운 띠(#191919)와 오른쪽 위 흰 수역 이름을 픽셀 검사 → 제목만 OCR → 수역 일치 시 자동 전환 -->
@@ -168,6 +169,12 @@
         <span>🔥 활성 포인트</span>
       </label>
       <span id="mapSpotsUpdated" class="muted small-note"></span>
+      <!-- v1.4.6 💰 오늘 은화 배지 + 📅 일·주·월 기록 버튼 — 레이어 바 첫 줄 오른쪽(빈 공간)에 나란히, #mapLegend 는 아래 줄 오른쪽 -->
+      <div class="map-layer-actions" id="mapLayerActions">
+        <button id="mapSilverBadge" type="button" class="map-silver-badge" title="오늘 번 은화 — 눌러서 오늘 일간 기록 보기">💰 오늘 0 은화</button>
+        <button id="btnPeriodStats" type="button" class="btn ghost small period-open-btn" title="일간 · 주간(월~일) · 월간(1~말일) 내 조과 기록 보기">📅 일·주·월 기록</button>
+      </div>
+      <span class="map-layer-break" aria-hidden="true"></span>
       <div class="map-legend" id="mapLegend" aria-label="지도 범례">
         <span class="lg-item lg-mine" id="lgMine" title="내가 잡은 조과 (민트색 원 핀)"><i class="lg-pin lg-circle lg-mint"></i>내 조과<em id="lgMineCount"></em></span>
         <span class="lg-item lg-peer" id="lgPeer" hidden title="공유 방 친구의 조과 (하늘색 원 핀)"><i class="lg-pin lg-circle lg-sky"></i>친구 조과<em id="lgPeerCount"></em></span>
@@ -550,6 +557,34 @@
   <div class="modal-foot">
     <button id="editCatchSave" type="button" class="btn pri">💾 저장</button>
     <button id="editCatchCancel" type="button" class="btn ghost">취소</button>
+  </div>
+</dialog>
+
+<!-- ================= v1.4.6 📅 일간·주간·월간 기록 ================= -->
+<dialog id="periodDlg" class="modal period-modal" aria-labelledby="periodTitle">
+  <div class="modal-head">
+    <div>
+      <h2 id="periodTitle">📅 일간·주간·월간 기록</h2>
+      <p class="sub">내 PC에 기록된 <b>모든 수역</b>의 조과를 일간 · 주간 · 월간으로 모아 봅니다 — 지금 수역 선택과 상관없이 합산합니다.</p>
+    </div>
+    <button id="periodClose" type="button" class="icon-btn" aria-label="닫기">✕</button>
+  </div>
+  <div class="period-body">
+    <div class="period-tabs" role="tablist" aria-label="일간·주간·월간 기록 선택">
+      <button id="periodTabDay" type="button" class="period-tab" role="tab" aria-selected="true" data-tab="day">일간 기록</button>
+      <button id="periodTabWeek" type="button" class="period-tab" role="tab" aria-selected="false" data-tab="week">주간 기록 (월~일)</button>
+      <button id="periodTabMonth" type="button" class="period-tab" role="tab" aria-selected="false" data-tab="month">월간 기록 (1~말일)</button>
+    </div>
+    <div class="period-nav">
+      <button id="periodPrev" type="button" class="btn small ghost" title="이전 날">‹ 이전 날</button>
+      <b id="periodLabel" class="period-label" aria-live="polite"></b>
+      <button id="periodNext" type="button" class="btn small ghost" title="다음 날">다음 날 ›</button>
+    </div>
+    <div id="periodContent" class="period-content" aria-live="polite"></div>
+    <p class="period-note">내 PC 기록(전체 수역 합산) 기준 · 어시장 판매 화면 스샷 받으면 은화 자동 인식 연결 예정</p>
+  </div>
+  <div class="modal-foot">
+    <button id="periodOk" type="button" class="btn ghost">닫기</button>
   </div>
 </dialog>
 

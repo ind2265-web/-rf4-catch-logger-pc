@@ -27,6 +27,8 @@ from .regions import (
 )
 
 VALID_SOURCES = ("auto", "f12", "hotkey", "file")
+# v1.4.6 💰 은화 입출금 기록 — source: auto(어시장 판매 화면 자동 인식 예정) · manual(직접 입력)
+VALID_SILVER_SOURCES = ("auto", "manual")
 
 # v1.3.5 🌐 공유 방 기본 자동 연결 — 첫 실행(또는 예전 설정에 방 값이 비어 있을 때) 쓰는 기본 방
 DEFAULT_SYNC_URL = "https://rf4-room-sync.rf4logger.workers.dev"
@@ -109,6 +111,35 @@ def _num(v):
     return n if n == n and abs(n) != float("inf") else None
 
 
+def _valid_date_str(s) -> bool:
+    """'YYYY-MM-DD' 형식의 실제 달력 날짜인지 확인 (v1.4.6 💰 silver.json)."""
+    if not isinstance(s, str) or len(s) != 10 or s[4] != "-" or s[7] != "-":
+        return False
+    try:
+        time.strptime(s, "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+def _local_date(ts_ms=None) -> str:
+    """epoch ms → 로컬 시간대(KST) 'YYYY-MM-DD'."""
+    t = time.time() if ts_ms is None else (float(ts_ms) / 1000.0)
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
+def _silver_num(v):
+    """은화 합계 표시용 숫자 — 정수면 int, 아니면 소수 1자리."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return 0
+    if f != f or abs(f) == float("inf"):
+        return 0
+    r = round(f)
+    return int(r) if abs(f - r) < 0.05 else round(f, 1)
+
+
 def _clean_text(v, limit, collapse_ws=True):
     s = str(v if v is not None else "")
     s = "".join(ch for ch in s if ch >= " " or ch == "\t")
@@ -148,10 +179,13 @@ class Store:
         self.records_path = os.path.join(self.data_dir, "records.json")
         # v1.3.9 ✏️ 오인식 자동 학습 별칭 — OCR 원문 → 사용자가 고친 어종
         self.aliases_path = os.path.join(self.data_dir, "aliases.json")
+        # v1.4.6 💰 은화 기록 — 어시장 판매 화면 인식(예정) · 직접 기록한 은화 입출금
+        self.silver_path = os.path.join(self.data_dir, "silver.json")
         self.lock = threading.RLock()
         self.settings = self._load_settings()
         self.records = self._load_records()
         self.aliases = self._load_aliases()
+        self.silver = self._load_silver()
         _species.set_aliases(self.aliases)
 
     # ------------------------------------------------------------------ settings
@@ -599,6 +633,101 @@ class Store:
                     os.remove(p)
             except Exception:
                 pass
+
+    # ------------------------------------------------------------------ silver (v1.4.6 💰)
+    def _sanitize_silver(self, e):
+        """은화 기록 1건 정리 — {id, ts(epoch ms), date('YYYY-MM-DD'), amount, waterbody, source, note}."""
+        if not isinstance(e, dict):
+            return None
+        amount = _num(e.get("amount"))
+        if amount is None or amount < 0 or amount != amount or abs(amount) == float("inf"):
+            return None
+        ts = _num(e.get("ts"))
+        if ts is None or ts <= 0:
+            ts = int(time.time() * 1000)
+        ts = int(ts)
+        date = _clean_text(e.get("date"), 10)
+        if not _valid_date_str(date):
+            date = _local_date(ts)
+        wb = e.get("waterbody")
+        if not isinstance(wb, str) or wb not in WATERBODY_BY_ID:
+            wb = ""
+        sid = _clean_text(e.get("id"), 40)
+        if not sid:
+            sid = "v" + format(ts, "x") + uuid.uuid4().hex[:5]
+        src = e.get("source") if e.get("source") in VALID_SILVER_SOURCES else "manual"
+        amt = _silver_num(amount)
+        return {
+            "id": sid,
+            "ts": ts,
+            "date": date,
+            "amount": amt,
+            "waterbody": wb,
+            "source": src,
+            "note": _clean_text(e.get("note"), 120),
+        }
+
+    def _load_silver(self):
+        try:
+            with open(self.silver_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except Exception:
+            raw = []
+        out = []
+        if isinstance(raw, list):
+            for item in raw:
+                ent = self._sanitize_silver(item)
+                if ent:
+                    out.append(ent)
+        out.sort(key=lambda x: (x["ts"], x["id"]))
+        return out
+
+    def save_silver(self):
+        with self.lock:
+            _atomic_write_json(self.silver_path, self.silver)
+
+    def add_silver(self, entry):
+        """은화 기록 1건 추가 — data/silver.json 에 저장하고 저장된 항목을 돌려준다."""
+        clean = self._sanitize_silver(entry)
+        if not clean:
+            return None
+        with self.lock:
+            self.silver.append(clean)
+            self.silver.sort(key=lambda x: (x["ts"], x["id"]))
+            self.save_silver()
+            return dict(clean)
+
+    def delete_silver(self, sid) -> bool:
+        sid = _clean_text(sid, 40)
+        with self.lock:
+            for i, ent in enumerate(self.silver):
+                if ent.get("id") == sid:
+                    self.silver.pop(i)
+                    self.save_silver()
+                    return True
+            return False
+
+    def get_silver(self):
+        with self.lock:
+            return [dict(e) for e in self.silver]
+
+    def silver_summary(self, today=None, ts_ms=None):
+        """은화 기록 요약 — {entries, today, todayTotal, total, byDate}."""
+        with self.lock:
+            entries = [dict(e) for e in self.silver]
+        if today is None:
+            today = _local_date(ts_ms)
+        by_date = {}
+        for e in entries:
+            by_date[e["date"]] = by_date.get(e["date"], 0.0) + float(e["amount"])
+        out_by_date = {d: _silver_num(v) for d, v in sorted(by_date.items())}
+        return {
+            "entries": entries,
+            "today": today,
+            "todayTotal": _silver_num(by_date.get(today, 0.0)),
+            "total": _silver_num(sum(by_date.values())),
+            "byDate": out_by_date,
+        }
 
     # ------------------------------------------------------------------ clips
     def write_clip(self, rid: str, data: bytes, ext: str) -> str:

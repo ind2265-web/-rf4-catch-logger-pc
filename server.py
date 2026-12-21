@@ -572,6 +572,10 @@ def make_handler(app: App):
                 # v1.3.9 ✏️ 오인식 자동 학습 별칭 (data/aliases.json)
                 al = app.store.get_aliases()
                 return self._json({"ok": True, "count": len(al), "aliases": al})
+            if path == "/api/silver":
+                # v1.4.6 💰 은화 기록 (data/silver.json) — {ok, entries, todayTotal, today, total, byDate}
+                summ = app.store.silver_summary()
+                return self._json({"ok": True, **summ})
             return self._json({"ok": False, "error": "not found"}, 404)
 
         # ------------------------------------------------------------- POST
@@ -668,6 +672,14 @@ def make_handler(app: App):
                 rid = urllib.parse.unquote(path[len("/api/records/"):-len("/edit")])
                 res, status = app.edit_record(rid, self._read_json())
                 return self._json(res, status)
+            if path == "/api/silver":
+                # v1.4.6 💰 은화 기록 추가 — 어시장 판매 화면 자동 인식(예정) · 직접 기록 훅
+                # body: {amount(필수, 0 이상 숫자), ts?, date?, waterbody?, source?('auto'|'manual'), note?}
+                ent = app.store.add_silver(self._read_json())
+                if not ent:
+                    return self._json({"ok": False, "error": "은화 금액(0 이상 숫자)을 보내 주세요."}, 400)
+                summ = app.store.silver_summary()
+                return self._json({"ok": True, "entry": ent, **summ})
             return self._json({"ok": False, "error": "not found"}, 404)
 
         # ------------------------------------------------------------- PATCH
@@ -697,6 +709,14 @@ def make_handler(app: App):
                     return self._json({"ok": True, "removed": removed, "count": len(al), "aliases": al})
                 n = app.store.clear_aliases()
                 return self._json({"ok": True, "cleared": n, "count": 0, "aliases": {}})
+            if path == "/api/silver":
+                # v1.4.6 💰 은화 기록 1건 삭제 — DELETE /api/silver?id=...
+                self._read_body()
+                sid = (q.get("id") or [""])[0]
+                removed = app.store.delete_silver(sid)
+                if not removed:
+                    return self._json({"ok": False, "error": "은화 기록을 찾을 수 없습니다."}, 404)
+                return self._json({"ok": True, "removed": True, **app.store.silver_summary()})
             self._read_body()
             return self._json({"ok": False, "error": "not found"}, 404)
 
