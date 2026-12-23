@@ -97,6 +97,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from rf4logger import __version__  # noqa: E402
+from rf4logger import market as market_mod  # noqa: E402
 from rf4logger import ocr as ocr_mod  # noqa: E402
 from rf4logger import species as species_mod  # noqa: E402
 from rf4logger.capture import CaptureEngine  # noqa: E402
@@ -213,7 +214,7 @@ class App:
     """저장소 · 알림음 · 감시 엔진 · 공유 방을 묶은 애플리케이션 상태."""
 
     def __init__(self, data_dir=None, ocr_backend=None, grabber_factory=None, monitor_previewer=None,
-                 spots_url=None, spots_ttl=None):
+                 spots_url=None, spots_ttl=None, market_grabber_factory=None):
         self.store = Store(data_dir)
         self.chime = ChimePlayer(on_log=self._chime_log, cache_dir=os.path.join(self.store.tmp_dir, "chime"))
         self.ocr_backend = ocr_backend if ocr_backend is not None else ocr_mod.make_ocr_backend()
@@ -224,6 +225,16 @@ class App:
         # v1.3.2 🖼 모니터 화면 미리보기 주입 훅 (테스트·헤드리스 대체용)
         self.engine = CaptureEngine(self.store, self.chime, self.ocr_backend, grabber_factory=grabber_factory,
                                     room=self.room, monitor_previewer=monitor_previewer)
+        # v1.4.7 💰 어시장 일일 은화 자동 인식 — 감시 중(자동 모드)일 때만 0.4초마다 어시장 화면인지 확인하는 별도 데몬 스레드
+        # (capture.py 의 조과 감지 루프는 건드리지 않는다 — 게이트는 작은 조각 4개의 픽셀 통계만, 어시장일 때만 OCR)
+        self.market = market_mod.MarketWatcher(
+            self.store, self.ocr_backend,
+            grabber_factory=market_grabber_factory,
+            is_active=lambda: bool(self.engine.running and self.engine.mode == "auto"),
+            log=self.engine.log,
+            monitor_index_getter=self.engine._monitor_index,
+        )
+        self.market.start()
         # v1.3.5 🌐 공유 방 기본 자동 연결 — 기본 방(rf4-korea)이 켜져 있으면 시작 로그를 엔진에 남기고 백그라운드 스레드를 확인한다
         if self.room.enabled:
             self.room.configure()
@@ -258,6 +269,16 @@ class App:
         st["now"] = int(time.time() * 1000)
         st["port"] = None
         st["room"] = self.room.public_state()
+        # v1.4.7 💰 어시장 자동 인식 상태 — 대시보드가 은화 기록 변화를 감지하는 데 쓴다
+        try:
+            st["market"] = dict(self.market.stats)
+        except Exception:
+            st["market"] = {}
+        try:
+            ents = self.store.get_silver()
+            st["silverRev"] = f"{len(ents)}:{ents[-1]['ts'] if ents else 0}"
+        except Exception:
+            st["silverRev"] = ""
         return st
 
     def apply_settings(self, patch: dict):
@@ -314,6 +335,10 @@ class App:
         return {"ok": True}
 
     def close(self):
+        try:
+            self.market.stop()
+        except Exception:
+            pass
         try:
             self.room.stop()
         except Exception:
@@ -729,9 +754,10 @@ class LocalServer(ThreadingHTTPServer):
 
 
 def create_app(data_dir=None, ocr_backend=None, grabber_factory=None, monitor_previewer=None,
-               spots_url=None, spots_ttl=None) -> App:
+               spots_url=None, spots_ttl=None, market_grabber_factory=None) -> App:
     return App(data_dir=data_dir, ocr_backend=ocr_backend, grabber_factory=grabber_factory,
-               monitor_previewer=monitor_previewer, spots_url=spots_url, spots_ttl=spots_ttl)
+               monitor_previewer=monitor_previewer, spots_url=spots_url, spots_ttl=spots_ttl,
+               market_grabber_factory=market_grabber_factory)
 
 
 def make_server(app: App, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT):

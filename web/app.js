@@ -158,6 +158,8 @@ const APP = {
   periodWeekAnchor: null,    // 선택한 주의 월요일 Date
   periodMonth: null,         // { y, m(0-based) }
   periodSummary: null,
+  // v1.4.7 💰 어시장 자동 인식 → /api/state.silverRev 가 바뀌면 은화 기록을 즉시 다시 받아 온다
+  lastSilverRev: null,
 };
 
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -672,6 +674,14 @@ function onState(s) {
   syncMapLayerUI();
   updateMapKingBadge(); // v1.3.8 👑 수역 총 무게 1등 왕관 배지 (내 조과 + 공유 방 조과 · 최근 72시간)
   updateMapSilverBadge(); // v1.4.6 💰 오늘 은화 배지 (오늘 기록된 은화 · 없으면 오늘 조과 예상 은화)
+  /* --- v1.4.7 💰 어시장 판매 자동 인식으로 은화 기록이 추가되면 배지 · 리포트 · 기간 창을 즉시 갱신 --- */
+  const silverRevNow = s.silverRev != null ? String(s.silverRev) : '';
+  if (APP.lastSilverRev == null) {
+    APP.lastSilverRev = silverRevNow;
+  } else if (silverRevNow && silverRevNow !== APP.lastSilverRev) {
+    APP.lastSilverRev = silverRevNow;
+    fetchSilver();
+  }
   // 공유 방 원격 조과가 바뀌면 '다른 사람 조과' 레이어를 다시 그린다
   const peerSig = APP.showPeers ? ((s.room && s.room.remote) || []).map((r) => `${r.id}:${r.x}:${r.y}:${r.waterbody || ''}`).join('|') : '';
   if (peerSig !== APP.lastPeerSig) { APP.lastPeerSig = peerSig; if (APP.showPeers) drawMap(); }

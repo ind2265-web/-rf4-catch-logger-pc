@@ -129,7 +129,7 @@ def _local_date(ts_ms=None) -> str:
 
 
 def _silver_num(v):
-    """은화 합계 표시용 숫자 — 정수면 int, 아니면 소수 1자리."""
+    """은화 합계 표시용 숫자 — 정수면 int, 아니면 소수 둘째 자리까지 (v1.4.7 어시장 자동 인식: 142.85 같은 실제 판매 은화 정밀도 유지)."""
     try:
         f = float(v)
     except (TypeError, ValueError):
@@ -137,7 +137,7 @@ def _silver_num(v):
     if f != f or abs(f) == float("inf"):
         return 0
     r = round(f)
-    return int(r) if abs(f - r) < 0.05 else round(f, 1)
+    return int(r) if abs(f - r) < 0.005 else round(f, 2)
 
 
 def _clean_text(v, limit, collapse_ws=True):
