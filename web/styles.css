@@ -751,18 +751,22 @@ dialog.help-modal { width: min(94vw, 820px); max-width: 820px; }
    — 순대 크림 라이트 테마의 실버 코인/파스텔 다꾸 스타일을 그대로 씁니다
    ========================================================================== */
 .map-silver-badge {
-  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+  flex: 0 0 auto; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
   padding: 2px 11px; border-radius: 999px;
   background: linear-gradient(180deg, #f8fafc, #e2e8f0 55%, #d7dee8);
   border: 1px solid #94a3b8; color: #475569;
-  font-family: var(--num); font-weight: 800; font-size: 12.5px; line-height: 1.5;
+  font-family: var(--num); font-weight: 800; font-size: 12.5px; line-height: 1.25;
   font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .85), 0 2px 7px rgba(51, 65, 85, .16);
   transition: border-color .12s, transform .05s, filter .12s;
 }
+.map-silver-main { display: block; }
 .map-silver-badge:hover { border-color: #64748b; filter: brightness(1.03); }
 .map-silver-badge:active { transform: translateY(1px); }
 .map-silver-badge.zero { color: #8a7a6a; border-color: #c9bba7; background: #f7f2e8; box-shadow: none; }
+/* v1.4.9 🥈 실제 판매 은화 아래(작게) — 오늘 조과 예상 은화. 배지 폭을 늘리지 않아 레이어 바가 한 줄을 유지한다 */
+.map-silver-est { display: block; font-family: var(--sans); font-size: 9px; font-weight: 700; line-height: 1.1; color: #64748b; }
+.map-silver-badge.zero .map-silver-est { color: #9a8a72; }
 .period-open-btn { font-family: var(--cute); font-weight: 400; font-size: 13px; }
 
 .period-modal { width: min(740px, calc(100vw - 24px)); }
@@ -819,7 +823,7 @@ dialog.help-modal { width: min(94vw, 820px); max-width: 820px; }
 
 .period-rows { display: flex; flex-direction: column; gap: 4px; }
 .period-row {
-  display: grid; grid-template-columns: 58px 92px 52px 92px minmax(48px, 1fr);
+  display: grid; grid-template-columns: 58px 86px 50px 108px minmax(48px, 1fr);
   align-items: center; gap: 4px 8px; padding: 4px 10px;
   border-radius: 9px; background: #fffdf8; border: 1px solid #eddfc9; font-size: 12px; font-variant-numeric: tabular-nums;
 }
@@ -829,8 +833,13 @@ dialog.help-modal { width: min(94vw, 820px); max-width: 820px; }
 .pr-day { font-size: 11px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .period-row.today .pr-day { color: #b45309; font-weight: 800; }
 .pr-count { font-family: var(--num); font-weight: 800; font-size: 12px; color: var(--ink-2); text-align: right; white-space: nowrap; }
-.pr-silver { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; font-family: var(--num); font-weight: 800; font-size: 11.5px; color: #475569; white-space: nowrap; }
-.pr-silver .silver-coin { width: 10px; height: 10px; }
+.pr-silver { display: inline-flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 1px; min-width: 0; white-space: nowrap; color: #475569; }
+.pr-silver-main { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; font-family: var(--num); font-weight: 800; font-size: 11.5px; }
+.pr-silver .silver-coin { width: 10px; height: 10px; flex: 0 0 auto; }
+.pr-silver-none .pr-silver-main { color: #94a3b8; }
+.period-row.zero .pr-silver-main { color: #b3a58f; }
+.pr-silver-est { font-family: var(--sans); font-weight: 700; font-size: 9.5px; line-height: 1.1; color: #64748b; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.period-row.zero .pr-silver-est { color: #9a8a72; }
 .pr-bar { display: block; height: 8px; border-radius: 999px; background: #f1e6d5; overflow: hidden; }
 .pr-bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7dd3c0, #0f766e); }
 .period-empty { padding: 14px 10px; text-align: center; color: var(--mute); font-size: 12.5px; background: #fffdf8; border: 1px dashed var(--line-2); border-radius: 11px; }
@@ -840,11 +849,12 @@ dialog.help-modal { width: min(94vw, 820px); max-width: 820px; }
   .period-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .period-top-row { grid-template-columns: 24px minmax(0, 1fr) auto 46px; }
   .period-top-row .pt-bar { grid-column: 2 / -1; }
-  .period-row { grid-template-columns: 50px 80px 46px 84px minmax(30px, 1fr); padding: 4px 7px; gap: 3px 5px; }
+  .period-row { grid-template-columns: 50px 74px 44px 92px minmax(30px, 1fr); padding: 4px 7px; gap: 3px 5px; }
 }
 @media (max-width: 480px) {
   .map-silver-badge { font-size: 11px; padding: 1px 8px; }
-  .period-row { grid-template-columns: 46px minmax(0, 1fr) 42px 72px; }
+  .map-silver-est { font-size: 8.5px; }
+  .period-row { grid-template-columns: 46px minmax(0, 1fr) 42px 82px; }
   .period-row .pr-bar { grid-column: 1 / -1; }
   .period-tab { font-size: 13.5px; }
   .period-label { font-size: 16px; }
@@ -861,7 +871,7 @@ dialog.help-modal { width: min(94vw, 820px); max-width: 820px; }
 .rp-kpi-today .rp-kpi-k .silver-coin { width: 11px; height: 11px; margin-right: 3px; vertical-align: -1px; }
 .rp-kpi-today .rp-kpi-v { color: #7a3f05; }
 .rp-kpi-today .rp-kpi-v small { color: #9a5b06; }
-.rp-kpi-sub { font-family: var(--sans); font-size: 9.5px; line-height: 1.15; color: #9a6a1a; font-weight: 700; margin-top: 1px; white-space: nowrap; }
+.rp-kpi-sub { font-family: var(--sans); font-size: 9.5px; line-height: 1.15; color: #9a6a1a; font-weight: 700; margin-top: 1px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
 /* v1.4.6 📅 일간 탭 — 4시간 단위 6구간 + 당일 은화 기록 목록 */
 .period-silver-list { display: flex; flex-direction: column; gap: 4px; }

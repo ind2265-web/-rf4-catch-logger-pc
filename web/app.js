@@ -1144,7 +1144,12 @@ function buildReportModel(records, meta, todaySilver) {
     total, withW, hasWeight: withW > 0,
     kpi: { total, totalW: withW ? totalW : null, avgW: withW ? totalW / withW : null, maxW, speciesCount,
            silverEst: withSilver ? totalSilver : null, withSilver,
-           todaySilver: { amount: Number((todaySilver || {}).amount) || 0, actual: !!(todaySilver || {}).actual } },
+           /* v1.4.9 🥈 오늘 은화 = 실제 판매 은화 합계(amount) · 오늘 조과 예상 은화(estimated) 를 항상 함께 보관 */
+           todaySilver: {
+             amount: Number((todaySilver || {}).amount) || 0,
+             estimated: Number((todaySilver || {}).estimated) || 0,
+             hasActual: !!(todaySilver || {}).hasActual,
+           } },
     speciesRows, speciesTotal: totalRow,
     timeRows, timeUnknown, timeTotal: totalRow,
     maxSpeciesCount: speciesRows.reduce((m, r) => Math.max(m, r.count), 0),
@@ -1153,20 +1158,31 @@ function buildReportModel(records, meta, todaySilver) {
   };
 }
 
+/* v1.4.9 🥈 실제 판매 은화와 예상 은화를 함께 보여 주는 카드 보조 문구 */
+function silverAsideText(actual, estimated) {
+  const a = Number.isFinite(+actual) ? +actual : 0;
+  const e = Number.isFinite(+estimated) ? +estimated : 0;
+  if (a > 0 && e > 0) return `판매 기록 · 예상 ~${fmtSilverNum(e)}`;
+  if (a > 0) return '판매 기록';
+  if (e > 0) return `예상 ~${fmtSilverNum(e)}`;
+  return '판매 없음';
+}
+
 function reportTodaySilverTitle(model) {
-  const t = (model && model.kpi && model.kpi.todaySilver) || { amount: 0, actual: false };
-  if (!(t.amount > 0)) return '오늘 기록된 은화가 없습니다 — 어시장 판매 은화 기록 또는 오늘 조과의 예상 은화';
-  return t.actual
-    ? `오늘 판매 은화 기록 합계 ${fmtSilverNum(t.amount)} 은화`
-    : `오늘 조과 기준 예상 은화 ${fmtSilverNum(t.amount)} 은화 (근사치)`;
+  const t = (model && model.kpi && model.kpi.todaySilver) || { amount: 0, estimated: 0 };
+  const a = +t.amount || 0, e = +t.estimated || 0;
+  const parts = [];
+  if (a > 0) parts.push(`오늘 실제 판매 은화 합계 ${fmtSilverNum(a)} 은화`);
+  if (e > 0) parts.push(`오늘 조과 예상 은화 ~${fmtSilverNum(e)} 은화 (근사치)`);
+  return parts.length ? parts.join(' · ') : '오늘 기록된 실제 판매 은화와 예상 은화가 없습니다';
 }
 
 function reportKpiItems(model) {
   const k = model.kpi;
-  const t = k.todaySilver || { amount: 0, actual: false };
+  const t = k.todaySilver || { amount: 0, estimated: 0 };
   return [
     { label: '오늘 은화', num: fmtSilverNum(t.amount), unit: '은화', today: true,
-      sub: t.amount > 0 ? (t.actual ? '판매 기록' : '조과 예상') : '기록 없음' },
+      sub: silverAsideText(t.amount, t.estimated) },
     { label: '총 마릿수', num: fmtInt(k.total), unit: '마리' },
     { label: '총 무게', num: k.totalW != null ? fmtInt(k.totalW) : null, unit: 'g' },
     { label: '평균 무게', num: k.avgW != null ? fmtInt(k.avgW) : null, unit: 'g' },
@@ -1775,8 +1791,16 @@ function buildReportCanvas(model, scale) {
       ctx.textAlign = 'center';
     }
     if (isToday && it.sub) {
-      ctx.font = rpFont(700, 9.5); ctx.fillStyle = '#9a5b06'; ctx.textAlign = 'center';
-      ctx.fillText(it.sub, cx, y + 55);
+      /* v1.4.9 — '판매 기록 · 예상 ~N' 이 카드 밖으로 넘치지 않게 폭에 맞춰 글씨를 줄이고 maxWidth 로 자른다 */
+      const maxSubW = cardW - 8;
+      let subSize = 9.5;
+      ctx.font = rpFont(700, subSize); ctx.fillStyle = '#9a5b06'; ctx.textAlign = 'center';
+      const sw = ctx.measureText(it.sub).width;
+      if (sw > maxSubW) {
+        subSize = Math.max(7, subSize * maxSubW / sw);
+        ctx.font = rpFont(700, subSize);
+      }
+      ctx.fillText(it.sub, cx, y + 55, maxSubW);
     }
   });
   y += kh + 18;
@@ -3255,12 +3279,12 @@ function buildPeriodSummary(records, silverEntries, startMs, endMs, opts) {
     const t = periodEntryMs(e);
     return Number.isFinite(t) && t >= startMs && t < endMs;
   });
-  const useActualSilver = ents.length > 0;
   const sumEnts = (list) => list.reduce((s, e) => s + (Number.isFinite(+e.amount) ? +e.amount : 0), 0);
   const sumEst = (list) => list.reduce((s, r) => s + (r && r.silverEst != null && Number.isFinite(+r.silverEst) ? +r.silverEst : 0), 0);
+  /* v1.4.9 🥈 은화 합계 = 실제 판매 은화만 (판매 기록이 없으면 0 — 예상 은화로 대체하지 않음). 예상 은화는 estimated 로 따로 함께 보여 준다. */
   const actualSilver = sumEnts(ents);
   const estimatedSilver = sumEst(recs);
-  const silver = useActualSilver ? actualSilver : estimatedSilver;
+  const silver = actualSilver;
 
   let totalWeightG = 0;
   let weightCount = 0;
@@ -3296,7 +3320,7 @@ function buildPeriodSummary(records, silverEntries, startMs, endMs, opts) {
   const bucketSilver = (aMs, bMs) => {
     const subRecs = recs.filter((r) => { const t = +r.capturedAt; return t >= aMs && t < bMs; });
     const subEnts = ents.filter((e) => { const t = periodEntryMs(e); return t >= aMs && t < bMs; });
-    return { count: subRecs.length, silver: useActualSilver ? sumEnts(subEnts) : sumEst(subRecs) };
+    return { count: subRecs.length, silver: sumEnts(subEnts), est: sumEst(subRecs) };
   };
   if (opts.tab === 'day') {
     const sd = new Date(startMs);
@@ -3308,7 +3332,7 @@ function buildPeriodSummary(records, silverEntries, startMs, endMs, opts) {
       const bs = bucketSilver(aMs, bMs);
       breakdown.push({
         key: 'h' + i, label: PERIOD_DAY_BUCKETS[i], sub: '',
-        startMs: aMs, endMs: bMs, count: bs.count, silver: bs.silver, isToday: nowMs >= aMs && nowMs < bMs,
+        startMs: aMs, endMs: bMs, count: bs.count, silver: bs.silver, est: bs.est, isToday: nowMs >= aMs && nowMs < bMs,
       });
     }
   } else if (opts.tab === 'month') {
@@ -3324,7 +3348,7 @@ function buildPeriodSummary(records, silverEntries, startMs, endMs, opts) {
       const bs = bucketSilver(aMs, bMs);
       breakdown.push({
         key: 'w' + wk, label: `${wk}주차`, sub: `${pad2(a.getMonth() + 1)}.${pad2(a.getDate())} ~ ${pad2(d2.getMonth() + 1)}.${pad2(d2.getDate())}`,
-        startMs: aMs, endMs: bMs, count: bs.count, silver: bs.silver, isToday: nowMs >= aMs && nowMs < bMs,
+        startMs: aMs, endMs: bMs, count: bs.count, silver: bs.silver, est: bs.est, isToday: nowMs >= aMs && nowMs < bMs,
       });
     }
   } else {
@@ -3335,7 +3359,7 @@ function buildPeriodSummary(records, silverEntries, startMs, endMs, opts) {
       const bs = bucketSilver(aMs, bMs);
       breakdown.push({
         key: dateOf(aMs), label: `${pad2(a.getMonth() + 1)}.${pad2(a.getDate())}`, sub: PERIOD_WEEKDAYS[a.getDay()],
-        startMs: aMs, endMs: bMs, count: bs.count, silver: bs.silver, isToday: dateOf(aMs) === todayStr,
+        startMs: aMs, endMs: bMs, count: bs.count, silver: bs.silver, est: bs.est, isToday: dateOf(aMs) === todayStr,
       });
     }
   }
@@ -3344,35 +3368,36 @@ function buildPeriodSummary(records, silverEntries, startMs, endMs, opts) {
 
   return {
     startMs, endMs, count, totalWeightG, weightCount,
-    silver, silverIsEstimate: !useActualSilver, silverActual: actualSilver, silverEstimated: estimatedSilver,
+    silver, silverIsEstimate: false, hasSales: ents.length > 0,
+    silverActual: actualSilver, silverEstimated: estimatedSilver,
     topSpecies, waterbodyList, topWaterbody, breakdown, records: recs, entries: ents,
   };
 }
 
-/* 오늘의 은화 — 오늘 날짜 은화 기록(/api/silver)이 있으면 그 합계, 없으면 오늘 조과의 예상 은화 합계 */
+/* v1.4.9 🥈 오늘의 은화 — 실제 판매 은화 합계(/api/silver) 와 오늘 조과 예상 은화 합계를 항상 따로 계산한다.
+   실제 판매 기록이 없어도 예상 은화로 대체하지 않고, amount = 실제 판매 은화(0) · estimated = 예상 은화 로 함께 내려 준다. */
 function todaySilverInfo(nowMs) {
   const today = dateOf(nowMs != null ? nowMs : Date.now());
   const ents = (APP.silverEntries || []).filter((e) => (e.date || dateOf(e.ts)) === today);
-  if (ents.length) {
-    return { amount: ents.reduce((s, e) => s + (Number.isFinite(+e.amount) ? +e.amount : 0), 0), actual: true, today };
-  }
   const recs = (APP.allRecords || []).filter((r) => r && r.capturedAt != null && dateOf(r.capturedAt) === today);
-  return {
-    amount: recs.reduce((s, r) => s + (r.silverEst != null && Number.isFinite(+r.silverEst) ? +r.silverEst : 0), 0),
-    actual: false, today,
-  };
+  const actual = ents.reduce((s, e) => s + (Number.isFinite(+e.amount) ? +e.amount : 0), 0);
+  const estimated = recs.reduce((s, r) => s + (r.silverEst != null && Number.isFinite(+r.silverEst) ? +r.silverEst : 0), 0);
+  return { amount: actual, actual: actual, estimated: estimated, hasActual: ents.length > 0, today };
 }
 
 function updateMapSilverBadge() {
   const el = els.mapSilverBadge;
   if (!el) return;
   const info = todaySilverInfo();
-  const n = Math.round((info.amount || 0) * 10) / 10;
-  el.textContent = `💰 오늘 ${fmtSilverNum(n)} 은화`;
-  el.classList.toggle('zero', !(n > 0));
-  el.title = n > 0
-    ? `오늘 은화 ${fmtSilverNum(n)} 은화${info.actual ? ' (오늘 기록)' : ' (조과 기록 기준 예상 근사치)'} — 눌러서 오늘 일간 기록 보기`
-    : '오늘 기록된 은화가 없습니다 — 눌러서 오늘 일간 기록 보기';
+  const a = Math.round((info.amount || 0) * 10) / 10;
+  const e = Math.round((info.estimated || 0) * 10) / 10;
+  const estHtml = e > 0 ? ` <span class="map-silver-est">예상 ~${esc(fmtSilverNum(e))}</span>` : '';
+  el.innerHTML = `<span class="map-silver-main">💰 오늘 ${esc(fmtSilverNum(a))} 은화</span>${estHtml}`;
+  el.classList.toggle('zero', !(a > 0) && !(e > 0));
+  const tips = [];
+  if (a > 0) tips.push(`오늘 실제 판매 은화 ${fmtSilverNum(a)} 은화`);
+  if (e > 0) tips.push(`오늘 조과 예상 은화 ~${fmtSilverNum(e)} 은화 (근사치)`);
+  el.title = (tips.length ? tips.join(' · ') + ' — ' : '오늘 기록된 실제 판매 은화와 예상 은화가 없습니다 — ') + '눌러서 오늘 일간 기록 보기';
 }
 
 /* 리포트(하단) 다시 그리기 — 스크롤 위치 유지 (오늘 은화 카드 갱신용) */
@@ -3417,13 +3442,15 @@ function renderPeriod() {
       `<span class="pt-pct">${esc(fmtPct(sp.pct))}</span></div>`
     )).join('')
     : `<div class="period-empty">이 기간에는 아직 잡힌 물고기가 없어요 🐾</div>`;
-  const rowsHtml = sum.breakdown.map((b) => (
-    `<div class="period-row${b.isToday ? ' today' : ''}${b.count ? '' : ' zero'}">` +
-    `<span class="pr-date">${esc(b.label)}</span><span class="pr-day">${esc(b.sub)}</span>` +
-    `<span class="pr-count">${esc(fmtInt(b.count))}마리</span>` +
-    `<span class="pr-silver"><i class="silver-coin" aria-hidden="true"></i>${esc(fmtSilverNum(b.silver))}</span>` +
-    `<span class="pr-bar"><i style="width:${Math.max(0, Math.min(100, b.pct)).toFixed(1)}%"></i></span></div>`
-  )).join('');
+  /* v1.4.9 🥈 내역 행 — 실제 판매 은화(0 이면 0) 를 먼저, 오늘 조과 예상 은화는 작은 회색 글씨로 함께 */
+  const rowsHtml = sum.breakdown.map((b) => {
+    const estHtml = b.est > 0 ? `<span class="pr-silver-est">예상 ~${esc(fmtSilverNum(b.est))}</span>` : '';
+    return `<div class="period-row${b.isToday ? ' today' : ''}${b.count ? '' : ' zero'}">` +
+      `<span class="pr-date">${esc(b.label)}</span><span class="pr-day">${esc(b.sub)}</span>` +
+      `<span class="pr-count">${esc(fmtInt(b.count))}마리</span>` +
+      `<span class="pr-silver${b.silver > 0 ? '' : ' pr-silver-none'}"><span class="pr-silver-main"><i class="silver-coin" aria-hidden="true"></i>${esc(fmtSilverNum(b.silver))}</span>${estHtml}</span>` +
+      `<span class="pr-bar"><i style="width:${Math.max(0, Math.min(100, b.pct)).toFixed(1)}%"></i></span></div>`;
+  }).join('');
   /* 일간 탭 — 그 날 은화 기록(/api/silver)이 있으면 시간·금액·메모를 작게 나열 */
   const dayEntriesHtml = (tab === 'day' && sum.entries.length)
     ? `<div class="period-sec"><h3 class="period-sec-title">은화 기록 (${sum.entries.length}건)</h3><div class="period-silver-list">` +
@@ -3441,7 +3468,7 @@ function renderPeriod() {
     `<div class="period-kpis">` +
       `<div class="period-kpi p1"><div class="period-kpi-k">총 조과</div><div class="period-kpi-v">${esc(fmtInt(sum.count))} <small>마리</small></div></div>` +
       `<div class="period-kpi p2"><div class="period-kpi-k">총 무게</div><div class="period-kpi-v" title="${esc(w.title)}">${esc(w.num)} <small>${esc(w.unit)}</small></div></div>` +
-      `<div class="period-kpi p3"><div class="period-kpi-k"><i class="silver-coin" aria-hidden="true"></i>은화 합계</div><div class="period-kpi-v">${esc(fmtSilverNum(sum.silver))} <small>은화</small></div><div class="period-kpi-sub">${sum.silverIsEstimate ? '조과 기록 기준 예상' : '판매 은화 기록'}</div></div>` +
+      `<div class="period-kpi p3"><div class="period-kpi-k"><i class="silver-coin" aria-hidden="true"></i>은화 합계</div><div class="period-kpi-v">${esc(fmtSilverNum(sum.silver))} <small>은화</small></div><div class="period-kpi-sub">${esc(silverAsideText(sum.silver, sum.silverEstimated))}</div></div>` +
       `<div class="period-kpi p4"><div class="period-kpi-k">주요 수역</div><div class="period-kpi-v period-kpi-wb" title="${esc(wbName)}">${esc(wbName)}</div><div class="period-kpi-sub">${sum.topWaterbody ? esc(fmtInt(sum.topWaterbody.count)) + '마리' : '기록 없음'}</div></div>` +
     `</div>` +
     `<div class="period-sec"><h3 class="period-sec-title">최다 어종 TOP 5</h3><div class="period-top">${topHtml}</div></div>` +
