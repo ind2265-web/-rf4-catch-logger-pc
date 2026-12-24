@@ -919,14 +919,17 @@ def detect_grade_colors(img: Image.Image):
     """색깔 배지의 색으로 등급을 보조 판별한다 (초록·연두=가치 있음, 보라=희귀 어종, 금색=트로피).
 
     OCR 이 배지 글씨를 놓쳤을 때만 보조로 쓴다. 채도 높고 밝은 픽셀만 색상(hue) 구간으로
-    나눠, 충분히 많은 픽셀이 있는 색만 인정한다(얇은 타임라인 줄·우연한 색 조각 차단).
-    트로피·슈퍼 트로피는 원칙적으로 OCR 글씨를 우선하고, 색 보조는 **확실한 금색 배지**가
-    보일 때만 트로피를 더한다 (v1.2.1):
+    나눈 뒤(v1.2.1):
       - 트로피(금색·호박색)는 `R > G + 15 and R >= 180 and B <= 95` 인 픽셀만. 결코 `G >= R` 불가.
         RF4 의 ‘가치 있음’ 배지는 연두색(≈156, 200, 65)이라 예전 hue 30~65 구간이 연두색
         가장자리·주변 따뜻한 배경 픽셀을 트로피로 잘못 잡았다.
-      - 색깔 배지는 클립 아래쪽 ‘배지 줄’(아래 60% 영역)에서만 센다 — 이름 줄·배경 색 제외.
-      - 금색은 충분한 픽셀 수와 ‘배지 알약’처럼 이어진 가로 띠가 있을 때만 인정한다.
+      - 색깔 배지는 하나의 ‘배지 알약’ 덩어리(서로 이어진 픽셀)가 **알약 모양**일 때만 인정한다 (v1.5.0).
+        예전에는 같은 색 픽셀 전체를 한 개의 외접 사각형으로 묶어 검사해서, ① 클립 배지 줄의 금색
+        `★ 트로피` 알약과 아래쪽 주황빛 지느러미·타임라인 노란 줄이 한 상자로 합쳐져 트로피가
+        통째로 버려지고(트로피 표시 누락), ② 클립 맨 아래 초록 타임라인 줄이 ‘가치 있음’으로
+        잘못 잡혔다. 이제 색깔 덩어리마다 따로 알약 모양(가로로 넓고 촘촘하며 화면 가장자리·바닥에
+        붙지 않음)을 확인하므로 배지 알약만 통과한다.
+      - 전체 화면(스크린샷)을 그대로 넘겨도 배지가 위쪽(≈13%)에 있는지와 무관하게 찾는다.
     반환: 등급 토큰 리스트(GRADE_ORDER 순서).
     """
     if img is None or img.width < 8 or img.height < 4:
@@ -936,66 +939,97 @@ def detect_grade_colors(img: Image.Image):
     nw, nh = max(8, round(w * scale)), max(4, round(h * scale))
     sm = img.convert("RGB").resize((nw, nh), Image.BOX)
     data = sm.tobytes()
-    counts = {"valuable": 0, "rare": 0, "trophy": 0}
     total = nw * nh
-    # 색깔 배지는 클립 아래쪽 ‘배지 줄’ 에만 있다 — 이름 줄·배경의 색은 세지 않는다.
-    row0 = int(nh * 0.40)
-    gold_min_x = nw; gold_max_x = -1
-    gold_min_y = nh; gold_max_y = -1
-    for y in range(row0, nh):
-        base = y * nw * 3
-        for x in range(nw):
-            i = base + x * 3
-            r, g, b = data[i], data[i + 1], data[i + 2]
-            mx = r if r >= g else g
-            if b > mx:
-                mx = b
-            mn = r if r <= g else g
-            if b < mn:
-                mn = b
-            d = mx - mn
-            if d < 55 or mx < 120:
-                continue
-            # ① 트로피 — 확실히 붉은 기가 도는 금색/호박색만 (G >= R 절대 불가)
-            if mx == r and r > g + 15 and r >= 180 and b <= 95:
-                counts["trophy"] += 1
-                if x < gold_min_x: gold_min_x = x
-                if x > gold_max_x: gold_max_x = x
-                if y < gold_min_y: gold_min_y = y
-                if y > gold_max_y: gold_max_y = y
-                continue
-            if mx == r:
-                hue = (60.0 * ((g - b) / d)) % 360.0
-            elif mx == g:
-                hue = 60.0 * ((b - r) / d) + 120.0
-            else:
-                hue = 60.0 * ((r - g) / d) + 240.0
-            # ② 가치 있음 — 초록·연두 (초록이 붉은색보다 진하거나 같은 픽셀만)
-            if g >= r and g >= b and 55.0 <= hue <= 170.0:
-                counts["valuable"] += 1
-            # ③ 희귀 어종 — 보라
-            elif 235.0 <= hue <= 305.0 and b >= r and b >= g:
-                counts["rare"] += 1
-    need = max(60, int(total * 0.0025))
-    need_gold = max(120, int(total * 0.005))
-    gold_ok = False
-    if counts["trophy"] >= need_gold and gold_max_x >= 0:
-        # ‘배지 알약’ 모양 검사 — 화면 가장자리까지 깔린 따뜻한 배경·노을은 트로피가 아니다.
-        bw = gold_max_x - gold_min_x + 1
-        bh = gold_max_y - gold_min_y + 1
-        density = counts["trophy"] / float(max(1, bw * bh))
-        gold_ok = (
-            gold_min_x > 0 and gold_max_x < nw - 1
-            and gold_max_y < nh - 1
-            and bw <= int(nw * 0.60) and bh <= int(nh * 0.45)
-            and density >= 0.35
-        )
+    # 1) 픽셀 분류 — 0 없음 · 1 가치 있음(초록·연두) · 2 희귀(보라) · 3 트로피(금색)
+    kinds = bytearray(total)
+    for p in range(total):
+        i = p * 3
+        r, g, b = data[i], data[i + 1], data[i + 2]
+        mx = r if r >= g else g
+        if b > mx:
+            mx = b
+        mn = r if r <= g else g
+        if b < mn:
+            mn = b
+        d = mx - mn
+        if d < 55 or mx < 120:
+            continue
+        # ① 트로피 — 확실히 붉은 기가 도는 금색/호박색만 (G >= R 절대 불가)
+        if mx == r and r > g + 15 and r >= 180 and b <= 95:
+            kinds[p] = 3
+            continue
+        if mx == r:
+            hue = (60.0 * ((g - b) / d)) % 360.0
+        elif mx == g:
+            hue = 60.0 * ((b - r) / d) + 120.0
+        else:
+            hue = 60.0 * ((r - g) / d) + 240.0
+        # ② 가치 있음 — 초록·연두 (초록이 붉은색보다 진하거나 같은 픽셀만)
+        if g >= r and g >= b and 55.0 <= hue <= 170.0:
+            kinds[p] = 1
+        # ③ 희귀 어종 — 보라
+        elif 235.0 <= hue <= 305.0 and b >= r and b >= g:
+            kinds[p] = 2
+
+    # 2) 같은 색이 이어진 덩어리(연결 요소)마다 따로 알약 모양 검사
+    need = max(45, int(total * 0.0010))
+    max_bw = int(nw * 0.60)
+    max_bh = int(nh * 0.50)
+    found = {1: False, 2: False, 3: False}
+    seen = bytearray(total)
+    for start in range(total):
+        k = kinds[start]
+        if k == 0 or seen[start] or found[k]:
+            continue
+        seen[start] = 1
+        stack = [start]
+        n = 0
+        x0 = nw; x1 = -1; y0 = nh; y1 = -1
+        while stack:
+            c = stack.pop()
+            n += 1
+            cy = c // nw
+            cx = c - cy * nw
+            if cx < x0: x0 = cx
+            if cx > x1: x1 = cx
+            if cy < y0: y0 = cy
+            if cy > y1: y1 = cy
+            for ny in (cy - 1, cy, cy + 1):
+                if ny < 0 or ny >= nh:
+                    continue
+                row = ny * nw
+                for nx in (cx - 1, cx, cx + 1):
+                    if nx < 0 or nx >= nw:
+                        continue
+                    np_ = row + nx
+                    if kinds[np_] == k and not seen[np_]:
+                        seen[np_] = 1
+                        stack.append(np_)
+        if n < need:
+            continue
+        bw = x1 - x0 + 1
+        bh = y1 - y0 + 1
+        if bw < 7 or bh < 3:
+            continue
+        # 화면 가장자리·바닥까지 깔린 따뜻한 배경·노을·타임라인 줄은 배지가 아니다.
+        if x0 <= 0 or x1 >= nw - 1 or y1 >= nh - 1:
+            continue
+        if bw > max_bw or bh > max_bh:
+            continue
+        # ‘배지 알약’ 모양 — 가로로 넓고(1.2~14배) 속이 촘촘히 찬 덩어리
+        if bw < bh * 1.2 or bw > bh * 14:
+            continue
+        if n < bw * bh * 0.50:
+            continue
+        found[k] = True
+        if found[1] and found[2] and found[3]:
+            break
     out = []
-    if counts["valuable"] >= need:
+    if found[1]:
         out.append("valuable")
-    if gold_ok:
+    if found[3]:
         out.append("trophy")
-    if counts["rare"] >= need:
+    if found[2]:
         out.append("rare")
     return out
 
