@@ -1038,18 +1038,23 @@ def prepare_ocr_images(clip_full: Image.Image):
 LOADING_DARK_BLOCKS = (
     ("top-left",    (0.010, 0.015, 0.050, 0.130)),
     ("top-mid",     (0.200, 0.015, 0.300, 0.130)),
-    ("top-right",   (0.500, 0.015, 0.630, 0.130)),
+    # v1.4.8: 0.500~0.630 → 0.420~0.540 — LOADING_TITLE_REGION(x ≥ 0.55)과 겹치지 않게 옮겨
+    # 긴 수역 이름(니즈냐야 퉁구스카 강 등)이 흰 글씨로 들어와도 어두운 띠 검사가 통과한다.
+    ("top-right",   (0.420, 0.015, 0.540, 0.130)),
     ("bottom-left", (0.008, 0.900, 0.036, 0.985)),
     ("bottom-mid",  (0.050, 0.963, 0.580, 0.995)),
 )
 LOADING_TITLE_REGION = (0.55, 0.008, 0.985, 0.094)
-# 캡처 루프가 500ms 마다 뜨는 두 띠 (위: 어두운 띠 + 제목 / 아래: 왼쪽·가운데 어두운 띠)
+# 캡처 루프가 350ms 마다 뜨는 두 띠 (위: 어두운 띠 + 제목 / 아래: 왼쪽·가운데 어두운 띠)
 LOADING_TOP_BAND = (0.0, 0.0, 1.0, 0.14)
 LOADING_BOTTOM_BAND = (0.004, 0.86, 0.60, 1.0)
-LOADING_DARK_TOL = 8        # abs(R-G), abs(G-B) 허용 오차
-LOADING_DARK_MIN = 15       # 어두운 회색 최소 밝기
-LOADING_DARK_MAX = 42       # 어두운 회색 최대 밝기 (#191919=25)
-LOADING_DARK_FRAC = 0.90    # 각 칸에서 어두운 회색 픽셀 비율
+# v1.4.8: 밤 조명 · 모니터 색 필터 · 약한 감마/밝기 보정(어두운 띠 #191919=25 가 대략 9~50 으로
+# 옮겨져도 통과)을 허용. 실제 로딩 화면 4장 변환(감마 0.8~1.3 · 밝기 ±25% · 대비 0.7~1.2 · 색조)에서
+# 통과, 게임·야간·대시보드·클립 등 비로딩 이미지 261장 + 합성 어두운 화면은 전부 거부로 확인.
+LOADING_DARK_TOL = 12       # abs(R-G), abs(G-B) 허용 오차 (8 → 12)
+LOADING_DARK_MIN = 8        # 어두운 회색 최소 밝기 (15 → 8)
+LOADING_DARK_MAX = 55       # 어두운 회색 최대 밝기 (42 → 55, #191919=25)
+LOADING_DARK_FRAC = 0.82    # 각 칸에서 어두운 회색 픽셀 비율 (0.90 → 0.82)
 LOADING_TITLE_LUMA = 150    # 제목 흰 글씨 최소 밝기
 
 
@@ -1062,7 +1067,7 @@ def _region_px(region, W: int, H: int):
 
 
 def loading_band_rects(W: int, H: int):
-    """v1.4.0 캡처 루프가 500ms 마다 뜰 두 띠의 픽셀 사각형 ((sx,sy,sw,sh), (sx,sy,sw,sh))."""
+    """v1.4.0 캡처 루프가 350ms 마다 뜰 두 띠의 픽셀 사각형 ((sx,sy,sw,sh), (sx,sy,sw,sh))."""
     _, _, _, ty1 = _region_px(LOADING_TOP_BAND, W, H)
     top = (0, 0, max(1, W), max(1, ty1))
     bx0, by0, bx1, by1 = _region_px(LOADING_BOTTOM_BAND, W, H)

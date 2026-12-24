@@ -57,8 +57,10 @@ HUD_MAX_AGE_S = 90.0        # 마지막으로 읽은 HUD 좌표를 조과에 붙
 HUD_OCR_TIMEOUT_S = 6.0
 HUD_HISTORY_MAX = 5         # HUD 좌표 최근 유효 읽기 링 버퍼 크기 (5회 다수결)
 HUD_TRUNCATION_MAJORITY = 3 # 최근 5회 중 3회 이상 동의해야 잘린 좌표(114:11)로 교체
-LOADING_POLL_S = 0.50       # v1.4.0 🗺️ 로딩 화면 확인 주기 — 60ms 조과 감지 루프에는 영향 없음
+LOADING_POLL_S = 0.35       # v1.4.0 🗺️ 로딩 화면 확인 주기 — 60ms 조과 감지 루프에는 영향 없음 (v1.4.8: 0.50 → 0.35, 사전 검사 실측 <1ms)
 LOADING_OCR_TIMEOUT_S = 6.0
+LOADING_RETRY_COOLDOWN_S = 1.5  # v1.4.8: 제목 OCR 실패 · 수역 미매칭 시 같은 로딩 화면 재시도 간격
+LOADING_MAX_RETRIES = 3         # v1.4.8: 같은 제목 서명 OCR 최대 시도 횟수 (첫 시도 포함)
 
 
 # ---------------------------------------------------------------------------
@@ -291,12 +293,18 @@ class CaptureEngine:
         # v1.4.0 🗺️ 로딩 화면 수역 자동 전환 상태
         #   _loading_sig      : OCR 워커로 보낸(또는 보내는 중인) 제목 서명
         #   _loading_done_sig : 이 로딩 화면은 이미 처리 — 같은 화면을 반복 OCR 하지 않는다
+        #   v1.4.8 재시도 상태 — OCR 실패 · 수역 미매칭이면 sig 를 영구 잠금하지 않고
+        #     LOADING_RETRY_COOLDOWN_S 뒤에 LOADING_MAX_RETRIES 회까지 다시 OCR 한다
         self._loading_busy = False
         self._loading_last_poll = 0.0
         self._loading_sig = None
         self._loading_done_sig = None
         self._loading_last_title = ""
         self._loading_active = False
+        self._loading_retry_sig = None
+        self._loading_retry_count = 0
+        self._loading_retry_at = 0.0
+        self._loading_warn_sig = None
 
         self.stats = self._blank_stats()
         # v1.4.3 🛠 OCR 확인 뒤로 미룬 알림음 대기 기록 id — 조과로 확인되면 울리고, 장비창 오인식이면 조용히 버린다
@@ -430,6 +438,10 @@ class CaptureEngine:
                 self._loading_done_sig = None
                 self._loading_last_title = ""
                 self._loading_active = False
+                self._loading_retry_sig = None
+                self._loading_retry_count = 0
+                self._loading_retry_at = 0.0
+                self._loading_warn_sig = None
                 self._pending_chime_rids.clear()
                 self._stop_evt = threading.Event()
                 stop_evt = self._stop_evt
@@ -1242,11 +1254,13 @@ class CaptureEngine:
 
     # ------------------------------------------------------------------ v1.4.0 🗺️ 로딩 화면 → 수역 자동 전환
     def _poll_loading(self, now, grabber, W, H, sid):
-        """500ms 마다 위·아래 어두운 띠 두 조각만 떠서 로딩 화면인지 싼 픽셀 검사로 확인한다.
+        """350ms 마다 위·아래 어두운 띠 두 조각만 떠서 로딩 화면인지 싼 픽셀 검사로 확인한다.
 
         조과 버튼 프로브(60ms)와 따로 놀기 때문에 12ms 감지 루프에는 부하가 없다.
         로딩 화면이면 오른쪽 위 흰 제목을 잘라 OCR 대기열로 넘기고,
         같은 로딩 화면(같은 제목 서명)은 한 번만 OCR 한다(디바운스).
+        v1.4.8: OCR 실패 · 수역 미매칭은 그 서명을 영구 잠금하지 않고
+        LOADING_RETRY_COOLDOWN_S 뒤에 LOADING_MAX_RETRIES 회까지 다시 시도한다.
         """
         if (now - self._loading_last_poll) < LOADING_POLL_S:
             return
@@ -1267,11 +1281,16 @@ class CaptureEngine:
         self.stats["lastLoadingMs"] = round((time.perf_counter() - t0) * 1000.0, 2)
         self._loading_active = bool(loading)
         if not loading:
-            if self._loading_done_sig is not None or self._loading_sig is not None:
+            if (self._loading_done_sig is not None or self._loading_sig is not None
+                    or self._loading_retry_sig is not None or self._loading_warn_sig is not None):
                 # 로딩 화면이 사라졌다 — 다음에 같은 수역 로딩 화면이 다시 떠도 처리한다
                 with self.lock:
                     self._loading_done_sig = None
                     self._loading_sig = None
+                    self._loading_retry_sig = None
+                    self._loading_retry_count = 0
+                    self._loading_retry_at = 0.0
+                    self._loading_warn_sig = None
             return
         self.stats["loadingDetected"] += 1
         top_frame = vision.Frame(top_img, W, H, tx, ty)
@@ -1281,6 +1300,11 @@ class CaptureEngine:
         with self.lock:
             if sig == self._loading_done_sig or sig == self._loading_sig:
                 return
+            if sig == self._loading_retry_sig:
+                if self._loading_retry_count >= LOADING_MAX_RETRIES:
+                    return  # 재시도 한도 소진 — 이 로딩 화면은 건너뛴다
+                if (now - self._loading_retry_at) < LOADING_RETRY_COOLDOWN_S:
+                    return  # 쿨다운 대기
             if self.ocr is None or not self.ocr.info().get("available"):
                 self._loading_done_sig = sig
                 return
@@ -1299,12 +1323,26 @@ class CaptureEngine:
                 self._loading_busy = False
                 self._loading_sig = None
 
+    def _log_loading_retry_once(self, sig, msg):
+        """v1.4.8: 같은 제목 서명의 재시도 경고는 한 번만 남긴다 (로그 도배 방지)."""
+        with self.lock:
+            if sig is not None and self._loading_warn_sig == sig:
+                return
+            self._loading_warn_sig = sig
+        self.log(msg, "warn")
+
     def _run_loading_job(self, sid, title_img, sig=None):
-        """로딩 화면 제목 OCR → 수역 매칭 → 다르면 settings.mapId 를 바꾸고 로그를 남긴다."""
+        """로딩 화면 제목 OCR → 수역 매칭 → 다르면 settings.mapId 를 바꾸고 로그를 남긴다.
+
+        v1.4.8: 수역 매칭에 성공했을 때만(또는 OCR 이 없을 때만) sig 를 완료 처리한다.
+        OCR 실패 · 미매칭은 _loading_retry_* 에 기록해 _poll_loading 이 잠시 뒤 다시 보낸다.
+        """
+        matched = False
         try:
             if sid != self.session_id:
                 return
             if self.ocr is None or not self.ocr.info().get("available"):
+                matched = True   # OCR 없음 — 다시 시도해도 같으므로 이 화면은 완료 처리
                 return
             tmp = os.path.join(self.store.tmp_dir, f"loading_{int(time.time() * 1000)}.png")
             try:
@@ -1318,15 +1356,17 @@ class CaptureEngine:
                 except Exception:
                     pass
             if not res or not res.get("ok"):
+                self._log_loading_retry_once(sig, "🗺️ 로딩 화면 제목을 읽지 못했습니다 — 잠시 뒤 다시 시도합니다")
                 return
             text = collapse(res.get("text") or "")
             self._loading_last_title = text[:80]
             wb = match_waterbody_text(text)
             if not wb:
-                self.log(f"🗺️ 로딩 화면 제목을 수역으로 알아보지 못했습니다: “{text[:40]}”", "warn")
+                self._log_loading_retry_once(sig, f"🗺️ 로딩 화면 제목을 수역으로 알아보지 못했습니다: “{text[:40]}”")
                 return
             if sid != self.session_id:
                 return
+            matched = True
             cur = self.store.settings.get("mapId") or WATERBODIES[0]["id"]
             if wb["id"] == cur:
                 return
@@ -1344,9 +1384,21 @@ class CaptureEngine:
         finally:
             with self.lock:
                 self._loading_busy = False
-                if sig is not None:
-                    self._loading_done_sig = sig
                 self._loading_sig = None
+                if sig is not None and sid == self.session_id:
+                    if matched:
+                        self._loading_done_sig = sig
+                        self._loading_retry_sig = None
+                        self._loading_retry_count = 0
+                        self._loading_retry_at = 0.0
+                    else:
+                        # 실패/미매칭 — 같은 서명을 쿨다운 뒤 다시 시도할 수 있게 기록
+                        if self._loading_retry_sig == sig:
+                            self._loading_retry_count += 1
+                        else:
+                            self._loading_retry_sig = sig
+                            self._loading_retry_count = 1
+                        self._loading_retry_at = time.perf_counter()
 
     # ------------------------------------------------------------------ OCR queue
     def _enqueue_ocr(self, rid, full_img, hud_crop=None):
