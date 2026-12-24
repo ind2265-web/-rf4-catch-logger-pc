@@ -80,7 +80,7 @@ const els = {};
   'btnPickShots', 'shotFileInput', 'uploadStatus', 'setOcrInfo', 'setDataDir', 'settingsSave',
   'settingsCancel', 'helpDlg', 'helpClose', 'helpOk', 'confirmDlg', 'confirmTitle', 'confirmMsg',
   'confirmOk', 'confirmCancel', 'toasts',
-  'mapCard', 'mapTitle', 'mapKingBadge', 'mapBadge', 'mapBounds', 'mapZoomIn', 'mapZoomOut',
+  'mapCard', 'recordsCard', 'mapTitle', 'mapKingBadge', 'mapBadge', 'mapBounds', 'mapZoomIn', 'mapZoomOut',
   'mapFit', 'mapToggle', 'mapWrap', 'mapCanvas', 'mapTip', 'mapEmpty',
   'mapLayerBar', 'chkPeerSpots', 'chkActiveSpots', 'mapSpotsUpdated', 'mapLegend',
   'lgMine', 'lgPeer', 'lgSpot', 'lgMineCount', 'lgPeerCount', 'lgSpotCount',
@@ -160,6 +160,10 @@ const APP = {
   periodSummary: null,
   // v1.4.7 💰 어시장 자동 인식 → /api/state.silverRev 가 바뀌면 은화 기록을 즉시 다시 받아 온다
   lastSilverRev: null,
+  // v1.5.1 🔊 알림음 트리거 — 스냅 저장 수(saves)가 아니라 서버가 실제로 알림음을 울린 횟수(stats.chimes)를 따라간다
+  lastChimes: null,
+  // v1.5.1 📐 조과 메모장 높이 = 수역 지도 카드 높이 (ResizeObserver)
+  mapRO: null,
 };
 
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -489,15 +493,19 @@ async function pollState() {
 
 function onState(s) {
   APP.mode = s.mode === 'f12' ? 'f12' : 'auto';
-  /* --- 🔊 새 조과 스냅 → 알림음 즉시 재생 (v1.4.2: 미리 불러 둔 Web Audio 버퍼) --- */
-  const savesNow = (s.stats && s.stats.saves) || 0;
-  if (APP.lastSaves != null && savesNow > APP.lastSaves) {
+  /* --- 🔊 확인된 조과 알림음만 재생 (v1.5.1) ---
+     예전에는 스냅이 저장될 때마다(saves) 바로 울려서, 장비창·통계창을 조과로 잘못 감지한 스냅
+     (OCR 확인 뒤 조용히 지워지는 기록)에도 알림음이 났다. 이제는 서버가 OCR 로 실제 조과를
+     확인했을 때만 늘리는 stats.chimes 만 따라간다 — 초기 로드(마지막 값 없음)에서는 울리지 않고,
+     감시를 새로 시작해 chimes 가 줄어들면(초기화) 조용히 기준값만 맞춘다. */
+  const chimesNow = (s.stats && s.stats.chimes) || 0;
+  if (APP.lastChimes != null && chimesNow > APP.lastChimes) {
     const sst = s.settings || {};
     const sType = normalizeSoundType(sst.soundType);
     const sVol = Math.round(sst.volume != null ? sst.volume : 100);
     if (sst.sound !== false && sVol > 0) SOUND.play(sType, sVol, true);
   }
-  APP.lastSaves = savesNow;
+  APP.lastChimes = chimesNow;
   /* --- 상단 바 --- */
   if (els.brandVer) els.brandVer.textContent = `v${s.version} · 정식판 · 초고속 윈도우 네이티브`;
   if (els.modeAuto) els.modeAuto.setAttribute('aria-selected', APP.mode === 'auto' ? 'true' : 'false');
@@ -2923,6 +2931,7 @@ function setupMap() {
     els.mapWrap.hidden = hide;
     els.mapToggle.textContent = hide ? '펼치기' : '접기';
     els.mapToggle.setAttribute('aria-expanded', hide ? 'false' : 'true');
+    syncNotepadHeight();
     if (!hide) { resizeMapCanvas(); if (!map.fitted) fitMap(); else drawMap(); }
   });
   // v1.3.4 🔥 지도 레이어 체크박스 (기본값 둘 다 켜짐 — 저장된 선택이 없으면 두 레이어 모두 표시)
@@ -3669,11 +3678,31 @@ function bindEvents() {
   });
 }
 
+/* v1.5.1 📐 조과 메모장 높이를 수역 지도 카드 높이에 맞춘다.
+   기록이 50~200건 넘게 쌓여도 메모장(#clipList)만 그 높이 안에서 스크롤되고, 지도 카드가
+   늘어나 아래쪽에 텅 빈 공간이 생기지 않는다. 지도 접기(mapWrap hidden)일 때는 마지막 높이를
+   그대로 두고, 지도를 다시 펼치거나 창 크기가 바뀌면 ResizeObserver 가 즉시 다시 맞춘다. */
+function syncNotepadHeight() {
+  try {
+    if (!els.mapCard) return;
+    if (els.mapWrap && els.mapWrap.hidden) return;
+    const h = Math.round(els.mapCard.getBoundingClientRect().height);
+    if (h > 0) document.documentElement.style.setProperty('--map-card-h', h + 'px');
+  } catch (e) {}
+}
+
 function init() {
   bindEvents();
   loadMapLayerPrefs();
   setupMap();
   syncMapLayerUI();
+  syncNotepadHeight();
+  if (window.ResizeObserver && els.mapCard) {
+    try {
+      APP.mapRO = new ResizeObserver(() => syncNotepadHeight());
+      APP.mapRO.observe(els.mapCard);
+    } catch (e) { APP.mapRO = null; }
+  }
   loadActiveSpots(false);
   setInterval(() => loadActiveSpots(false), 5 * 60 * 1000);
   loadSpeciesList(false); // v1.3.9 ✏️ 조과 직접 수정 — 252종 어종 자동완성 미리 받아 둔다
@@ -3708,6 +3737,7 @@ function init() {
     updateMapSilverBadge, todaySilverInfo, buildPeriodSummary, periodStartOfWeek, periodWeekRange,
     periodDayRange, periodMonthRange, periodWeekLabel, fmtPeriodWeight, fmtSilverNum,
     PERIOD_WEEKDAYS, PERIOD_DAY_BUCKETS, PERIOD_TOP_N, reportTodaySilverTitle,
+    onState, syncNotepadHeight,
   };
 }
 
