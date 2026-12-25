@@ -707,6 +707,32 @@ class Store:
                     return True
             return False
 
+    def update_silver(self, sid, patch) -> dict | None:
+        """은화 기록 1건 수정 — 바뀐 값만 patch 로 넘긴다 (v1.5.2 💰 실제 판매 은화 서버 동기화).
+
+        id 는 그대로 두고 amount · ts · date · waterbody · source · note 중 넘어온 값만 바꿔 다시 정리·저장한다.
+        없는 id · 잘못된 값이면 None.
+        """
+        sid = _clean_text(sid, 40)
+        if not sid or not isinstance(patch, dict):
+            return None
+        with self.lock:
+            for i, ent in enumerate(self.silver):
+                if ent.get("id") == sid:
+                    merged = dict(ent)
+                    for k in ("amount", "ts", "date", "waterbody", "source", "note"):
+                        if k in patch:
+                            merged[k] = patch[k]
+                    clean = self._sanitize_silver(merged)
+                    if not clean:
+                        return None
+                    clean["id"] = ent["id"]
+                    self.silver[i] = clean
+                    self.silver.sort(key=lambda x: (x["ts"], x["id"]))
+                    self.save_silver()
+                    return dict(clean)
+            return None
+
     def get_silver(self):
         with self.lock:
             return [dict(e) for e in self.silver]

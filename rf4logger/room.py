@@ -14,6 +14,11 @@
                   weightG, lengthCm, grade, silverEst, capturedAt, playTimeSec, source, appVersion
 
 · 내 조과는 OCR 이 끝난(어종·무게·길이가 채워진) 뒤 한 번 전송한다.
+· v1.5.2 💰 실제 판매 은화 — 어시장 자동 인식 또는 수동 판매 은화가 추가·수정·삭제되면
+  그 날짜('YYYY-MM-DD')의 합계를 POST {syncUrl}/api/rooms/{roomCode}/silver 로 보낸다.
+  body = {playerName, date, total, count, entries?, updatedAt, appVersion}
+  같은 playerName + date 는 서버에서 덮어쓰고, total≤ 0 · count≤ 0 이면 그 날짜 기록을 지운다.
+  네트워크 실패는 다음 주기에 다시 시도하며 감지 루프를 절대 막지 않는다.
 · 다른 사람의 조과는 `id` 로 중복 제거해 `data/room_cache.json` 에 보관하고,
   대시보드 상태(state["room"]["remote"])로 보여 준다.
 · v1.3.7 👥 현재 접속자 — 매 GET 폴링 응답의 onlineCount · onlineUsers 를 읽어 대시보드에 보여 준다.
@@ -61,6 +66,29 @@ def _text(v, limit):
     return " ".join(s.split())[:limit]
 
 
+def _valid_date_str(s) -> bool:
+    """'YYYY-MM-DD' 형식의 실제 달력 날짜인지 확인 (v1.5.2 💰 은화 공유)."""
+    if not isinstance(s, str) or len(s) != 10 or s[4] != "-" or s[7] != "-":
+        return False
+    try:
+        time.strptime(s, "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+def _silver_num(v):
+    """은화 합계 — 정수면 int, 아니면 소수 둘째 자리까지 (storage._silver_num 과 같은 규칙)."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return 0
+    if f != f or abs(f) == float("inf"):
+        return 0
+    r = round(f)
+    return int(r) if abs(f - r) < 0.005 else round(f, 2)
+
+
 class RoomSync:
     """공유 방 클라이언트 (백그라운드 전송·수신 스레드)."""
 
@@ -99,6 +127,13 @@ class RoomSync:
         self._last_presence_at = 0.0
         self._cache_path = os.path.join(store.data_dir, "room_cache.json")
         self._dirty = False
+        # v1.5.2 💰 실제 판매 은화(날짜별 합계) 공유 — 날짜만 대기열에 넣고 스레드가 합계를 만들어 보낸다
+        self._silver_pending = set()   # 보낼 날짜 'YYYY-MM-DD'
+        self._silver_posted = 0
+        self._last_silver_sync_at = None
+        self._silver_last_error = ""
+        self._silver_retry_at = 0.0
+        self.silver_retry_delay = 10.0  # 전송 실패 뒤 재시도 간격(초) — 폴링을 막지 않도록 잠시 쉰다
         self._load_cache()
         self.configure()
 
@@ -276,6 +311,12 @@ class RoomSync:
         code = urllib.parse.quote(self.room_code, safe="")
         return f"{base}/api/rooms/{code}/catches"
 
+    def _silver_url(self):
+        """v1.5.2 💰 날짜별 실제 판매 은화 엔드포인트."""
+        base = self.sync_url.rstrip("/")
+        code = urllib.parse.quote(self.room_code, safe="")
+        return f"{base}/api/rooms/{code}/silver"
+
     def _poll_url(self, include_presence: bool = False):
         """v1.3.7 👥 폴링 URL — include_presence 면 내 clientId·닉네임을 쿼리로 붙여 접속을 갱신한다."""
         url = self._urls()
@@ -319,6 +360,91 @@ class RoomSync:
             self._pending.add(rid)
         self._wake.set()
 
+    # ------------------------------------------------------------------ silver (v1.5.2 💰)
+    def notify_silver(self, date=None):
+        """v1.5.2 💰 실제 판매 은화가 추가·수정·삭제되면 그 날짜를 전송 대기열에 넣는다.
+
+        date 가 없으면 지금 은화 기록에 있는 모든 날짜를 넣는다. 꺼져 있으면 아무 것도 안 한다.
+        합계 계산은 동기화 스레드(_flush_silver)가 하므로 저장소 락을 잡은 채 네트워크를 타지 않는다.
+        """
+        date = _text(date, 10) if date is not None else ""
+        with self.lock:
+            if not self.enabled:
+                return
+            if _valid_date_str(date):
+                self._silver_pending.add(date)
+            else:
+                try:
+                    dates = {str(e.get("date") or "") for e in self.store.get_silver()}
+                except Exception:
+                    dates = set()
+                dates.add(time.strftime("%Y-%m-%d"))
+                for d in dates:
+                    if _valid_date_str(d):
+                        self._silver_pending.add(d)
+            self._silver_retry_at = 0.0
+        self._wake.set()
+
+    def build_silver_payload(self, date: str) -> dict:
+        """그 날짜('YYYY-MM-DD')의 실제 판매 은화 합계 — POST /api/rooms/{roomCode}/silver 본문."""
+        ents = []
+        try:
+            ents = [e for e in self.store.get_silver() if e.get("date") == date]
+        except Exception:
+            ents = []
+        total = 0.0
+        for e in ents:
+            try:
+                total += float(e.get("amount") or 0)
+            except (TypeError, ValueError):
+                pass
+        entries = []
+        for e in ents[-200:]:
+            item = {"amount": _silver_num(e.get("amount") or 0)}
+            for k in ("id", "ts", "waterbody", "source", "note"):
+                v = e.get(k)
+                if v not in (None, ""):
+                    item[k] = v
+            entries.append(item)
+        player = _text(self.store.settings.get("playerName"), 24) or "익명"
+        return {
+            "playerName": player,
+            "date": date,
+            "total": _silver_num(total),
+            "count": len(ents),
+            "entries": entries,
+            "updatedAt": int(time.time() * 1000),
+            "appVersion": __version__,
+        }
+
+    def _flush_silver(self):
+        """대기 중인 날짜의 실제 판매 은화 합계를 Worker 로 보낸다. 실패하면 잠시 뒤 다시 시도한다."""
+        for _ in range(50):
+            with self.lock:
+                if not self.enabled or not self._silver_pending:
+                    return
+                if time.time() < self._silver_retry_at:
+                    return
+                date = sorted(self._silver_pending)[0]
+                self._silver_pending.discard(date)
+                url = self._silver_url()
+            payload = self.build_silver_payload(date)
+            ok, res = self._http_json("POST", url, payload)
+            if not ok:
+                with self.lock:
+                    self._silver_pending.add(date)
+                    self._silver_last_error = f"은화 전송 실패: {res}"[:200]
+                    self._silver_retry_at = time.time() + self.silver_retry_delay
+                return
+            with self.lock:
+                self._silver_posted += 1
+                self._last_silver_sync_at = int(time.time() * 1000)
+                self._silver_last_error = ""
+                self._silver_retry_at = 0.0
+            tot = payload.get("total")
+            tot_txt = f"{tot:,}" if isinstance(tot, (int, float)) else str(tot)
+            self._log(f"🌐 실제 판매 은화 공유 — {date} · {tot_txt} 은화 ({payload.get('count')}건)", "ok")
+
     # ------------------------------------------------------------------ http
     def _http_json(self, method: str, url: str, body=None):
         data = None
@@ -351,6 +477,7 @@ class RoomSync:
             include_presence = bool(self._presence_dirty or (now - self._last_presence_at) >= self.presence_interval)
             poll_url = self._poll_url(include_presence) if include_presence else base_url
         self._flush_pending(base_url, pending)
+        self._flush_silver()
         self._poll_remote(poll_url, sent_presence=include_presence)
         self._save_cache()
 
@@ -517,6 +644,11 @@ class RoomSync:
                 "received": self._received,
                 "pending": len(self._pending),
                 "remote": [dict(r) for r in self._remote],
+                # v1.5.2 💰 실제 판매 은화 공유 상태
+                "silverPending": len(self._silver_pending),
+                "silverPosted": self._silver_posted,
+                "lastSilverSyncAt": self._last_silver_sync_at,
+                "silverLastError": self._silver_last_error or "",
                 # v1.3.7 👥 현재 접속자 수 · 닉네임 목록
                 "onlineCount": int(self._online_count),
                 "onlineUsers": [dict(u) for u in self._online_users],

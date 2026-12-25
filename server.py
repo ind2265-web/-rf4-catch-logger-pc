@@ -233,6 +233,8 @@ class App:
             is_active=lambda: bool(self.engine.running and self.engine.mode == "auto"),
             log=self.engine.log,
             monitor_index_getter=self.engine._monitor_index,
+            # v1.5.2 💰 어시장 자동 인식으로 은화가 추가되면 그 날짜 합계를 공유 방으로 보낸다 (스레드에서 비동기)
+            on_record=self._on_silver_recorded,
         )
         self.market.start()
         # v1.3.5 🌐 공유 방 기본 자동 연결 — 기본 방(rf4-korea)이 켜져 있으면 시작 로그를 엔진에 남기고 백그라운드 스레드를 확인한다
@@ -254,6 +256,17 @@ class App:
     def _chime_log(self, msg, kind=""):
         try:
             self.engine.log(msg, kind)
+        except Exception:
+            pass
+
+    def _on_silver_recorded(self, entry, sale=None):
+        """v1.5.2 💰 은화 기록이 바뀌면(자동 인식 · 수동 추가/수정/삭제) 그 날짜를 공유 방 전송 대기열에 넣는다.
+
+        notify_silver 는 대기열에 날짜만 넣고 바로 돌아오므로 어시장 감시 스레드를 막지 않는다.
+        """
+        try:
+            date = entry.get("date") if isinstance(entry, dict) else None
+            self.room.notify_silver(date)
         except Exception:
             pass
 
@@ -703,6 +716,7 @@ def make_handler(app: App):
                 ent = app.store.add_silver(self._read_json())
                 if not ent:
                     return self._json({"ok": False, "error": "은화 금액(0 이상 숫자)을 보내 주세요."}, 400)
+                app.room.notify_silver(ent.get("date"))  # v1.5.2 💰 그 날짜 판매 은화 합계를 공유 방으로
                 summ = app.store.silver_summary()
                 return self._json({"ok": True, "entry": ent, **summ})
             return self._json({"ok": False, "error": "not found"}, 404)
@@ -711,11 +725,25 @@ def make_handler(app: App):
         def do_PATCH(self):
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
+            q = urllib.parse.parse_qs(parsed.query)
             if path.startswith("/api/records/") and path.count("/") == 3:
                 # v1.3.9 ✏️ 조과 직접 수정 — PATCH /api/records/{id}
                 rid = urllib.parse.unquote(path[len("/api/records/"):])
                 res, status = app.edit_record(rid, self._read_json())
                 return self._json(res, status)
+            if path == "/api/silver":
+                # v1.5.2 💰 은화 기록 1건 수정 — PATCH /api/silver?id=... (body 에 바꿀 값)
+                body = self._read_json()
+                sid = (q.get("id") or [""])[0] or str(body.get("id") or "")
+                before = next((e for e in app.store.get_silver() if e.get("id") == sid), None)
+                if before is None:
+                    return self._json({"ok": False, "error": "은화 기록을 찾을 수 없습니다."}, 404)
+                ent = app.store.update_silver(sid, body)
+                if not ent:
+                    return self._json({"ok": False, "error": "은화 금액(0 이상 숫자)을 보내 주세요."}, 400)
+                for d in {before.get("date"), ent.get("date")}:
+                    app.room.notify_silver(d)
+                return self._json({"ok": True, "entry": ent, **app.store.silver_summary()})
             self._read_body()
             return self._json({"ok": False, "error": "not found"}, 404)
 
@@ -738,9 +766,11 @@ def make_handler(app: App):
                 # v1.4.6 💰 은화 기록 1건 삭제 — DELETE /api/silver?id=...
                 self._read_body()
                 sid = (q.get("id") or [""])[0]
+                before = next((e for e in app.store.get_silver() if e.get("id") == sid), None)
                 removed = app.store.delete_silver(sid)
                 if not removed:
                     return self._json({"ok": False, "error": "은화 기록을 찾을 수 없습니다."}, 404)
+                app.room.notify_silver(before.get("date") if before else None)  # v1.5.2 💰 삭제 뒤 그 날짜 합계를 다시 보낸다
                 return self._json({"ok": True, "removed": True, **app.store.silver_summary()})
             self._read_body()
             return self._json({"ok": False, "error": "not found"}, 404)
