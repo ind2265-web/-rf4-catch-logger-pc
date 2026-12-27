@@ -7,6 +7,7 @@ captureFromSource 를 파이썬 + Pillow 로 옮겨 C 속도(마스크·투영)�
 """
 from __future__ import annotations
 
+import base64
 import io
 import math
 import re
@@ -233,6 +234,94 @@ def detect_catch_popup(frame: Frame) -> bool:
         # 프레임(위쪽 띠)이 버튼 영역을 담고 있지 않으면 감지 불가
         return False
     return _detect_probe(probe, frame.W, frame.H)
+
+
+# ---------------------------------------------------------------------------
+# 1-b) v1.5.4 🐟 랜딩 중 표시(게이지 바 왼쪽 끝 흰 물고기 아이콘) 감지 — 16ms 부스트 트리거 전용
+#      아이콘이 안 보이거나 오탐이어도 평상시 100ms 조과 버튼 감지는 항상 그대로 동작한다.
+# ---------------------------------------------------------------------------
+# 실제 2048×1152 스크린샷(2026-12-27 16:55 · 랜딩 중)에서 흰 원형 테두리 + 물고기 실루엣 bbox
+#   x 571~602 (0.2788~0.2939 W) · y 1076~1107 (0.9340~0.9609 H) · 중심 (0.2864, 0.9475)
+# 를 측정해 사방 여유를 더한 정규화 ROI (4K 에서 92×84 px).
+LANDING_ICON_ROI = (0.275, 0.929, 0.298, 0.965)
+LANDING_ICON_SIZE = (24, 24)
+LANDING_ICON_WHITE_MIN = 130          # 흰 픽셀: min(r,g,b) > 130 (야간 스크린샷 실측 156~185)
+LANDING_ICON_SAT_MAX = 50             # 채도(max-min) < 50 — 무채 흰색만
+LANDING_ICON_FILL_MIN = 0.08          # ROI 안 흰 픽셀 비율 — 실측 0.20~0.23 (빈 화면 0 · 흰 블록 1.0)
+LANDING_ICON_FILL_MAX = 0.45
+LANDING_ICON_ASPECT_MIN = 0.75        # bbox 가로/세로 — 16:9 1.0 · 21:9 1.38
+LANDING_ICON_ASPECT_MAX = 1.55
+LANDING_ICON_BOX_MIN = 0.35           # bbox 가 ROI 의 35% 이상 (점·글자 조각 제외)
+LANDING_ICON_IOU_MIN = 0.58           # 기준 마스크 IoU — 실측 0.68~1.0(해상도·압축) · 흰 블록 오탐 0.465
+# 랜딩 중 스크린샷에서 뽑은 24×24 물고기 아이콘(원 테두리 + 물고기) 마스크 비트
+_LANDING_ICON_REF_B64 = (
+    "AHwAB//AD8PwHwDwPAB8eAAccAAe4AAO7H0GzPuHx/vnx/Pzx/fzx/vjzfvHzPuG5DgOcAAecAAePAA8HgBwDwHwB//gAf8A"
+)
+_LANDING_ICON_REF_CACHE = None
+
+
+def landing_icon_region() -> dict:
+    """랜딩 중 물고기 아이콘 ROI (정규화 x0, y0, x1, y1)."""
+    return {"x0": LANDING_ICON_ROI[0], "y0": LANDING_ICON_ROI[1], "x1": LANDING_ICON_ROI[2], "y1": LANDING_ICON_ROI[3]}
+
+
+def _landing_icon_ref() -> Image.Image:
+    global _LANDING_ICON_REF_CACHE
+    if _LANDING_ICON_REF_CACHE is None:
+        raw = base64.b64decode(_LANDING_ICON_REF_B64)
+        bits = "".join(format(b, "08b") for b in raw)[:LANDING_ICON_SIZE[0] * LANDING_ICON_SIZE[1]]
+        img = Image.new("L", LANDING_ICON_SIZE, 0)
+        img.putdata([255 if ch == "1" else 0 for ch in bits])
+        _LANDING_ICON_REF_CACHE = img
+    return _LANDING_ICON_REF_CACHE
+
+
+def landing_icon_mask(crop: Image.Image) -> Image.Image:
+    """ROI 크롭에서 무채 흰 픽셀만 뽑은 마스크 (L, 0/255)."""
+    r, g, b = crop.convert("RGB").split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    sat = ImageChops.subtract(mx, mn)
+    m1 = mn.point(lambda v: 255 if v > LANDING_ICON_WHITE_MIN else 0)
+    m2 = sat.point(lambda v: 255 if v < LANDING_ICON_SAT_MAX else 0)
+    return ImageChops.darker(m1, m2)
+
+
+def detect_landing_icon(crop_img: Image.Image) -> bool:
+    """게이지 왼쪽 흰 물고기 아이콘(랜딩 중 표시)이 있는지 — ROI 크롭 이미지 하나만으로 싼 픽셀 판정.
+
+    `crop_img` 는 `LANDING_ICON_ROI` 만큼 잘라 온 작은 이미지(4K 에서 92×84 px)다.
+    흰 픽셀 비율 → bbox 모양 → 24×24 마스크 IoU 순으로 거르며, 예외가 나면 False 로 조용히 넘어간다.
+    """
+    try:
+        if crop_img is None or crop_img.width < 8 or crop_img.height < 8:
+            return False
+        mask = landing_icon_mask(crop_img)
+        area = crop_img.width * crop_img.height
+        frac = mask.histogram()[255] / float(area)
+        if frac < LANDING_ICON_FILL_MIN or frac > LANDING_ICON_FILL_MAX:
+            return False
+        bbox = mask.getbbox()
+        if not bbox:
+            return False
+        x0, y0, x1, y1 = bbox
+        bw, bh = x1 - x0, y1 - y0
+        if bw < 6 or bh < 6:
+            return False
+        if bw < crop_img.width * LANDING_ICON_BOX_MIN or bh < crop_img.height * LANDING_ICON_BOX_MIN:
+            return False
+        aspect = bw / float(bh)
+        if aspect < LANDING_ICON_ASPECT_MIN or aspect > LANDING_ICON_ASPECT_MAX:
+            return False
+        sub = mask.crop(bbox).resize(LANDING_ICON_SIZE, Image.BOX).point(lambda v: 255 if v >= 128 else 0)
+        ref = _landing_icon_ref()
+        inter = ImageChops.darker(sub, ref).histogram()[255]
+        union = ImageChops.lighter(sub, ref).histogram()[255]
+        if union <= 0:
+            return False
+        return (inter / float(union)) >= LANDING_ICON_IOU_MIN
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------

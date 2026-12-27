@@ -536,7 +536,7 @@ function onState(s) {
       els.pillSpeed.title = `마지막 조과 창 감지 ${ms}ms · 마지막 스냅 저장 ${s.stats.lastSnapMs != null ? s.stats.lastSnapMs + 'ms' : '—'} · 확인 ${s.stats.checks}회`;
     } else {
       els.pillSpeed.textContent = '⚡ 대기';
-      els.pillSpeed.title = '감시를 시작하면 35ms 마다 조과 창 버튼 영역만 확인합니다';
+      els.pillSpeed.title = '감시를 시작하면 평상시 100ms · 랜딩 중(물고기 아이콘)엔 16ms 마다 조과 창 버튼 영역만 확인합니다';
     }
   }
   const n = s.records.length;

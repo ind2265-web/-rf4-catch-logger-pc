@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""감시 엔진 — 자동(mss 35ms 화면 감지) · F12 스샷 폴더 감시 · F9 즉시 스냅 · 백그라운드 OCR.
+"""감시 엔진 — 자동(mss 평상시 100ms · 랜딩 중 16ms 부스트 적응형 감지) · F12 스샷 폴더 감시 · F9 즉시 스냅 · 백그라운드 OCR.
 
 흐름(자동 모드):
-  1) 35ms 마다 `catchButtonRegion` (화면 아래쪽 ‘보관하기·풀어주기’ 버튼 영역)만 mss 로 떠서
+  1) 평상시 100ms 마다 `catchButtonRegion` (화면 아래쪽 ‘보관하기·풀어주기’ 버튼 영역)만 mss 로 떠서
      흰 테두리 버튼 두 개(어두운 속)를 픽셀 검사 → 조과 창 감지 (1~8ms).
+     100ms 마다 게이지 바 왼쪽 끝 물고기 아이콘(랜딩 중 표시)도 확인해 보이면 10초간 16ms 부스트.
   2) 감지 즉시 0ms ‘띠링~’ 알림음(winsound) → 위쪽 띠(name + 배지)를 한 번만 mss 로 떠서
      타이트 클립(name + 무게·길이 배지 + 색깔 배지)으로 잘라 WebP 로 저장 → 메모장에 추가.
   3) 클립은 백그라운드 OCR 워커(Windows.Media.Ocr 한국어) 대기열로 넘겨 어종·무게·길이를
@@ -45,7 +46,10 @@ from .regions import (
 )
 from .storage import new_id
 
-POPUP_CHECK_S = 0.035       # v1.5.3 ⚡ 35ms 마다 버튼 영역만 확인 (빠른 Space 닫기 시 첫 프레임 포착률 ↑ · 60 → 35ms)
+POPUP_CHECK_S = 0.100       # v1.5.4 🐟 평상시 100ms 마다 버튼 영역만 확인 (초당 10회 · CPU 부담 절감)
+BOOST_CHECK_S = 0.016       # v1.5.4 ⚡ 랜딩 중(물고기 아이콘 감지) 16ms 부스트 — 초당 ~60회
+BOOST_HOLD_S = 10.0         # v1.5.4 ⚡ 아이콘이 보이면 10초 연장 유지 (랜딩 중 ~ 직후 10초)
+ICON_CHECK_S = 0.100        # v1.5.4 🐟 물고기 아이콘 영역 확인 간격 — 16ms 부스트 중에도 100ms 에 한 번만
 POPUP_SETTLE_S = 0.32       # 페이드인 후 더 선명한 스냅으로 갱신 / 새 창 판정 안정화
 DEDUP_WINDOW_MS = 8000      # v1.4.5 🔁 같은 수역·어종·무게·길이 자동 조과가 8초 안에 또 들어오면 중복으로 제외
 FLICKER_S = 0.40            # 0.4초 안 깜빡임은 같은 창으로 봄
@@ -328,6 +332,7 @@ class CaptureEngine:
         return {
             "checks": 0, "popups": 0, "saves": 0, "chimes": 0, "ocrDone": 0, "ocrFailed": 0,
             "f12Found": 0, "f12Baseline": 0, "errors": 0, "autoSkipped": 0,
+            "iconChecks": 0, "iconHits": 0, "boostChecks": 0,
             "lastDetectMs": None, "lastSnapMs": None,
             "loadingDetected": 0, "loadingSwitches": 0, "lastLoadingMs": None,
         }
@@ -448,7 +453,7 @@ class CaptureEngine:
                 self.running = True
                 if mode == "auto":
                     self._thread = threading.Thread(target=self._auto_loop, args=(sid, stop_evt), daemon=True)
-                    self.log("▶ 자동 감시를 시작했습니다 — 60ms 마다 조과 창 버튼 영역만 확인합니다.", "ok")
+                    self.log("▶ 자동 감시를 시작했습니다 — 평상시 100ms 마다, 랜딩 중(물고기 아이콘)엔 16ms 마다 조과 창 버튼 영역만 확인합니다.", "ok")
                 else:
                     folder_path = os.path.expanduser(self.store.settings.get("f12Folder", ""))
                     # 기준 목록(baseline)은 스레드를 띄우기 전에 바로 잡는다 — 감시 시작 직후 생긴 새 스샷을
@@ -503,6 +508,10 @@ class CaptureEngine:
                     self.log(f"화면 크기 {W}×{H} 에 맞춰 해상도 프리셋({preset_short_label(key)})을 자동 적용했습니다.", "ok")
             btn = catch_button_region(W, H)
             bsx, bsy, bsw, bsh = pixel_rect(btn, W, H)
+            # v1.5.4 🐟 랜딩 중 물고기 아이콘 ROI — 보이면 16ms 부스트, 안 보이면 평상시 100ms
+            isx, isy, isw, ish = pixel_rect(vision.landing_icon_region(), W, H)
+            boost_until = 0.0
+            next_icon_check = 0.0
             next_tick = time.perf_counter()
             error_streak = 0
             while not stop_evt.is_set() and self.session_id == sid:
@@ -539,6 +548,7 @@ class CaptureEngine:
                                 self.screen_size = {"w": W, "h": H}
                                 btn = catch_button_region(W, H)
                                 bsx, bsy, bsw, bsh = pixel_rect(btn, W, H)
+                                isx, isy, isw, ish = pixel_rect(vision.landing_icon_region(), W, H)
                             self.log(f"화면 캡처기를 다시 연결했습니다 ({W}×{H}) — 화면 감지를 계속합니다.", "warn")
                     if error_streak >= 10:
                         self.log("화면 캡처가 계속 실패해 감시를 중지했습니다.", "err")
@@ -555,6 +565,18 @@ class CaptureEngine:
                 now = time.perf_counter()
                 self.stats["checks"] += 1
                 self.stats["lastDetectMs"] = round((now - t0) * 1000.0, 1)
+                # v1.5.4 🐟 랜딩 중 물고기 아이콘 확인 — 100ms 간격으로만(16ms 부스트 중에도 100ms)
+                # 작은 ROI 하나만 떠서 흰 원+물고기 마스크를 검사한다. 실패해도 평상시 100ms 조과 감지는 그대로.
+                if now >= next_icon_check:
+                    next_icon_check = now + ICON_CHECK_S
+                    try:
+                        self.stats["iconChecks"] += 1
+                        icon_img = grabber.grab_px(isx, isy, isw, ish)
+                        if vision.detect_landing_icon(icon_img):
+                            self.stats["iconHits"] += 1
+                            boost_until = now + BOOST_HOLD_S
+                    except Exception:
+                        pass
                 try:
                     self._check_catch(now, popup, probe_img, grabber, W, H, sid)
                 except Exception as e:
@@ -568,7 +590,15 @@ class CaptureEngine:
                     self._poll_hud(now, grabber, W, H, sid)
                 except Exception:
                     pass
-                next_tick += POPUP_CHECK_S
+                # v1.5.4 ⚡ 적응형 주기 — 랜딩 중(boost_until 전)엔 16ms, 평상시엔 100ms
+                tick = time.perf_counter()
+                if tick < boost_until:
+                    self.stats["boostChecks"] += 1
+                    if (next_tick - tick) > BOOST_CHECK_S * 1.5:
+                        next_tick = tick     # 100ms 예약을 16ms 기준으로 즉시 앞당김
+                    next_tick += BOOST_CHECK_S
+                else:
+                    next_tick += POPUP_CHECK_S
                 sleep_s = next_tick - time.perf_counter()
                 if sleep_s > 0:
                     stop_evt.wait(sleep_s)
