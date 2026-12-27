@@ -11,6 +11,7 @@
 <!-- v1.4.6 💰 오늘 은화 배지(#mapSilverBadge) · 📅 일·주·월 기록(#periodDlg — 일간 · 주간 월~일 · 월간 1~말일 · 전체 수역 합산) · 리포트 KPI '오늘 은화' -->
 <!-- v1.4.7 💰 어시장 일일 은화 자동 인식 — 감시 중 0.4초마다 어시장 화면 픽셀 게이트 → 어시장일 때만 OCR → 잔액이 늘었을 때만 기록 · /api/state.silverRev 변화 시 배지·리포트·기간 창 즉시 갱신 -->
 <!-- v1.4.8 🗺️ 맵 이동(로딩 화면) 인식 개선 — 어두운 띠 top-right 0.42~0.54 로 이동(긴 수역 이름과 겹침 0) · 감마/색 필터 완화(12 · 8~55 · 0.82) · OCR 실패/미매칭 시 1.5초 뒤 최대 3회 재시도 · 350ms 폴링 -->
+<!-- v1.5.3 ⚡ 빠른 Space 닫기 대응 — 감지 주기 60ms→35ms · chips==0 이어도 p2 재검사로 버리지 않음 · 밝은 낮 버튼 인식 완화(115→135, 0.35→0.45) · 공유 방 켜짐+닉네임 빈칸이면 상단 경고 배지(#pillNickWarn) · 알림음은 Windows(.exe) winsound 직접 재생(state.audio.serverPlayed → Web Audio 이중 재생 금지) -->
 <!-- v1.5.2 💰 실제 판매 은화 서버 동기화 — 어시장 자동 인식 · 수동 판매 은화 추가/수정/삭제 후 그 날짜 합계(total·count·entries)를 공유 방 POST /api/rooms/{roomCode}/silver 로 백그라운드 전송 (감지 루프 무영향 · UI 변경 없음) -->
 <!-- v1.5.1 🔇 장비창·통계창 오인식 알림음 수정 (프런트 알림음 트리거 stats.saves → stats.chimes) · 조과 메모장 높이 = 지도 카드 높이 → 메모장 안에서만 스크롤 (지도 아래 빈 공간 제거) -->
 <!-- v1.5.0 🏆 트로피 배지 색 인식 수정 — detect_grade_colors 가 색깔 덩어리(연결 요소)마다 알약 모양을 따로 검사 (금색 ★ 트로피 알약이 지느러미·타임라인 줄과 합쳐져 누락되던 문제 + 초록 타임라인 줄 '가치 있음' 오인식 수정) -->
@@ -64,6 +65,8 @@
         <span id="pillSpeed" class="pill" title="마지막 조과 창 감지에 걸린 시간">⚡ 대기</span>
         <span id="pillCount" class="pill">조과 0건</span>
         <span id="pillOcr" class="pill">OCR 확인 중</span>
+        <!-- v1.5.3 ⚠️ 공유 방이 켜져 있는데 닉네임(playerName)이 비어 있으면 표시되는 경고 배지 -->
+        <span id="pillNickWarn" class="pill warn nick-warn" role="status" aria-live="polite" hidden title="공유 방이 켜져 있는데 닉네임이 비어 있습니다 — 닉네임을 입력하면 공유 방 기록이 한 사람으로 모입니다 (누르면 닉네임 입력칸으로 이동)">⚠️ 닉네임을 입력해 주세요 — 빈칸이면 공유 방 기록이 분리됩니다</span>
       </div>
     </div>
 

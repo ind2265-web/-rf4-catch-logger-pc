@@ -216,7 +216,15 @@ class App:
     def __init__(self, data_dir=None, ocr_backend=None, grabber_factory=None, monitor_previewer=None,
                  spots_url=None, spots_ttl=None, market_grabber_factory=None):
         self.store = Store(data_dir)
-        self.chime = ChimePlayer(on_log=self._chime_log, cache_dir=os.path.join(self.store.tmp_dir, "chime"))
+        # v1.5.3 🔊 Windows(.exe)에서는 winsound 로 서버가 직접 재생 (브라우저 최소화·백그라운드에서도 즉시 들림)
+        self.chime = ChimePlayer(on_log=self._chime_log, cache_dir=os.path.join(self.store.tmp_dir, "chime"),
+                                 asset_dir=ASSETS_DIR)
+        try:
+            if self.store.settings.get("sound", True) is not False:
+                self.chime.prewarm(int(self.store.settings.get("volume", 100) or 0),
+                                   self.store.settings.get("soundType") or "woof")
+        except Exception:
+            pass
         self.ocr_backend = ocr_backend if ocr_backend is not None else ocr_mod.make_ocr_backend()
         self.room = RoomSync(self.store, on_log=self._room_log)
         # v1.3.4 🔥 활성 포인트 — Worker /api/spots 를 30분 캐시. 오프라인이어도 시작을 막지 않는다
@@ -292,6 +300,12 @@ class App:
             st["silverRev"] = f"{len(ents)}:{ents[-1]['ts'] if ents else 0}"
         except Exception:
             st["silverRev"] = ""
+        # v1.5.3 🔊 알림음 재생 주체 — Windows(.exe)는 serverPlayed=True (대시보드는 Web Audio 이중 재생 금지)
+        try:
+            st["audio"] = self.chime.public_state()
+        except Exception:
+            st["audio"] = {"serverPlayed": False, "player": "browser", "played": 0,
+                           "lastType": "", "lastVolume": None, "lastPlayedAt": None}
         return st
 
     def apply_settings(self, patch: dict):
@@ -336,6 +350,12 @@ class App:
             self.chime.preview(int(updated.get("volume", 100)), updated.get("soundType", "woof"))
         if "soundType" in patch and updated.get("soundType") != old.get("soundType"):
             self.chime.preview(int(updated.get("volume", 100)), updated.get("soundType", "woof"))
+        if any(k in patch for k in ("sound", "volume", "soundType")):
+            # v1.5.3 🔊 바뀐 소리·음량의 WAV 를 미리 만들어 두어 다음 알림음이 지연 없이 바로 나게
+            try:
+                self.chime.prewarm(int(updated.get("volume", 100) or 0), updated.get("soundType") or "woof")
+            except Exception:
+                pass
         if new_mode is not None:
             self.store.update_settings({"mode": new_mode})
             if restart_needed:
@@ -520,7 +540,8 @@ def make_handler(app: App):
                 # v1.3.1 테마 에셋 (web/assets/*.png — 순대 배지 · 파비콘 · 마스코트) — 파일 이름만 허용
                 # v1.4.2 🐶 순대 멍! 알림음 (assets/short-woof.mp3 = audio/mpeg)
                 name = urllib.parse.unquote(path[len("/assets/"):])
-                if not name or "/" in name or "\\" in name or name.startswith(".") or not name.lower().endswith((".png", ".ico", ".svg", ".mp3")):
+                # v1.5.3 🔊 .exe(winsound) 알림음용 WAV 에셋 (web/assets/*.wav = audio/wav)
+                if not name or "/" in name or "\\" in name or name.startswith(".") or not name.lower().endswith((".png", ".ico", ".svg", ".mp3", ".wav")):
                     return self._json({"ok": False, "error": "에셋을 찾을 수 없습니다."}, 404)
                 p = os.path.abspath(os.path.join(ASSETS_DIR, os.path.basename(name)))
                 if not p.startswith(os.path.abspath(ASSETS_DIR) + os.sep) or not os.path.exists(p):
@@ -531,6 +552,8 @@ def make_handler(app: App):
                     ctype = "image/x-icon"
                 elif p.lower().endswith(".mp3"):
                     ctype = "audio/mpeg"
+                elif p.lower().endswith(".wav"):
+                    ctype = "audio/wav"
                 else:
                     ctype = "image/svg+xml"
                 try:

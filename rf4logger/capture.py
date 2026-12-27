@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""감시 엔진 — 자동(mss 60ms 화면 감지) · F12 스샷 폴더 감시 · F9 즉시 스냅 · 백그라운드 OCR.
+"""감시 엔진 — 자동(mss 35ms 화면 감지) · F12 스샷 폴더 감시 · F9 즉시 스냅 · 백그라운드 OCR.
 
 흐름(자동 모드):
-  1) 60ms 마다 `catchButtonRegion` (화면 아래쪽 ‘보관하기·풀어주기’ 버튼 영역)만 mss 로 떠서
+  1) 35ms 마다 `catchButtonRegion` (화면 아래쪽 ‘보관하기·풀어주기’ 버튼 영역)만 mss 로 떠서
      흰 테두리 버튼 두 개(어두운 속)를 픽셀 검사 → 조과 창 감지 (1~8ms).
   2) 감지 즉시 0ms ‘띠링~’ 알림음(winsound) → 위쪽 띠(name + 배지)를 한 번만 mss 로 떠서
      타이트 클립(name + 무게·길이 배지 + 색깔 배지)으로 잘라 WebP 로 저장 → 메모장에 추가.
@@ -45,7 +45,7 @@ from .regions import (
 )
 from .storage import new_id
 
-POPUP_CHECK_S = 0.060       # 60ms 마다 버튼 영역만 확인
+POPUP_CHECK_S = 0.035       # v1.5.3 ⚡ 35ms 마다 버튼 영역만 확인 (빠른 Space 닫기 시 첫 프레임 포착률 ↑ · 60 → 35ms)
 POPUP_SETTLE_S = 0.32       # 페이드인 후 더 선명한 스냅으로 갱신 / 새 창 판정 안정화
 DEDUP_WINDOW_MS = 8000      # v1.4.5 🔁 같은 수역·어종·무게·길이 자동 조과가 8초 안에 또 들어오면 중복으로 제외
 FLICKER_S = 0.40            # 0.4초 안 깜빡임은 같은 창으로 봄
@@ -662,6 +662,9 @@ class CaptureEngine:
             return
         # v1.4.2: 다섯 가지 알림음(🐶 순대 멍! 기본 · 🐾 아기 강아지 · 🧸 삑삑이 · 🔔 띠링 · 🎮 코인)은
         # 대시보드(브라우저 Web Audio)가 미리 불러 둔 버퍼로 즉시 재생한다.
+        # v1.5.3 🔊 Windows(.exe)에서는 브라우저가 최소화·백그라운드여도 소리가 바로 나도록
+        # 이 서버 프로세스가 winsound(ChimePlayer.play_audio)로 직접 재생한다
+        # (그때 대시보드는 s.audio.serverPlayed 를 보고 Web Audio 로 다시 울리지 않는다 — 이중 재생 방지).
         # 서버는 재생 요청을 기록해 통계(stats.chimes)와 테스트가 같게 동작하게 한다.
         from .chime import normalize_sound_type
         self.chime.play(vol, normalize_sound_type(s.get("soundType")))
@@ -967,17 +970,9 @@ class CaptureEngine:
         if frame is None:
             return None
         chips = vision.find_catch_chips(frame)
-        if len(chips) == 0:
-            # 방금 받은 probe 가 닫힌 창의 낡은 프로브가 아닌지 현재 화면으로 한 번 더 확인
-            try:
-                btn = catch_button_region(W, H)
-                px = pixel_rect(btn, W, H)
-                p2 = grabber.grab_px(*px)
-                if not vision._detect_probe(p2, W, H):
-                    self._popup_open = False
-                    return None
-            except Exception:
-                pass
+        # v1.5.3 ⚡ 빠른 Space 닫기 대응 — 1차 _detect_probe(probe_img) 가 이미 통과했으므로
+        # chips == 0 (창이 빨리 닫혀 배지 줄이 아직 없음)이어도 p2 재검사로 버리지 않고
+        # 그대로 스냅·OCR 로 넘긴다 (가짜 창은 기존처럼 OCR 단계에서 걸러진다).
         # ③ 통과하자마자 ‘띠링~’ — 저장·인코딩보다 소리부터!
         #    v1.4.3 🛠 OCR 을 쓸 수 있으면 알림음은 OCR 확인 뒤로 미룬다 — 장비창 등 조과가 아닌 화면에는 소리가 나지 않는다
         ocr_available = bool(self.ocr and self.ocr.info().get("available"))

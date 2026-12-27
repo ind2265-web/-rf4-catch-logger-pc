@@ -69,7 +69,7 @@ const $id = (id) => document.getElementById(id);
 const els = {};
 [
   'brandVer', 'modeAuto', 'modeF12', 'btnStart', 'captureDot', 'pillState', 'pillSpeed', 'pillCount',
-  'pillOcr', 'btnSound', 'rngSoundVol', 'soundVolVal', 'soundVolWrap', 'selPreset', 'presetWrap', 'selWaterbody',
+  'pillOcr', 'pillNickWarn', 'btnSound', 'rngSoundVol', 'soundVolVal', 'soundVolWrap', 'selPreset', 'presetWrap', 'selWaterbody',
   'soundDlg', 'soundClose', 'soundCancel', 'soundSave', 'dlgSoundOn', 'dlgSoundType', 'btnSoundPreview', 'soundPreviewHint',
   'selMonitor', 'monSelWrap', 'setMonitor', 'setPreset', 'inpPlayerName', 'btnRoom',
   'btnSnap', 'hotkeyLabel', 'btnSettings', 'btnHelp', 'tableCount', 'btnClearAll', 'ocrGuide',
@@ -503,7 +503,10 @@ function onState(s) {
     const sst = s.settings || {};
     const sType = normalizeSoundType(sst.soundType);
     const sVol = Math.round(sst.volume != null ? sst.volume : 100);
-    if (sst.sound !== false && sVol > 0) SOUND.play(sType, sVol, true);
+    /* v1.5.3 🔊 브라우저가 최소화·백그라운드여도 즉시 들리도록 Windows(.exe)는 winsound 로 서버가 직접 재생한다.
+       서버가 재생했으면(s.audio.serverPlayed) Web Audio 로 다시 울리지 않는다 — 이중 재생 방지. */
+    const serverPlayed = !!(s.audio && s.audio.serverPlayed);
+    if (!serverPlayed && sst.sound !== false && sVol > 0) SOUND.play(sType, sVol, true);
   }
   APP.lastChimes = chimesNow;
   /* --- 상단 바 --- */
@@ -533,7 +536,7 @@ function onState(s) {
       els.pillSpeed.title = `마지막 조과 창 감지 ${ms}ms · 마지막 스냅 저장 ${s.stats.lastSnapMs != null ? s.stats.lastSnapMs + 'ms' : '—'} · 확인 ${s.stats.checks}회`;
     } else {
       els.pillSpeed.textContent = '⚡ 대기';
-      els.pillSpeed.title = '감시를 시작하면 60ms 마다 조과 창 버튼 영역만 확인합니다';
+      els.pillSpeed.title = '감시를 시작하면 35ms 마다 조과 창 버튼 영역만 확인합니다';
     }
   }
   const n = s.records.length;
@@ -586,6 +589,12 @@ function onState(s) {
     els.inpPlayerName.title = curName
       ? `내 닉네임: ${curName} — 바꾸고 Enter를 누르면 즉시 저장됩니다`
       : '조과 기록과 공유 방에 표시되는 내 닉네임을 입력하세요';
+  }
+  /* --- v1.5.3 ⚠️ 공유 방이 켜져 있는데 닉네임이 비어 있으면 상단 경고 배지 표시 --- */
+  if (els.pillNickWarn) {
+    const roomOn = !!(s.room && s.room.enabled);
+    const noName = !String(st.playerName || '').trim();
+    els.pillNickWarn.hidden = !(roomOn && noName);
   }
   /* --- 👥 현재 접속자 상태 버튼 (v1.3.7: 🌐 공유 방 → 👥 접속 N명 · 클릭하면 방 변경/끄기) --- */
   if (els.btnRoom) {
@@ -3582,6 +3591,12 @@ function bindEvents() {
   });
   els.btnSnap && els.btnSnap.addEventListener('click', manualSnap);
   els.inpPlayerName && els.inpPlayerName.addEventListener('change', commitPlayerName);
+  /* v1.5.3 ⚠️ 닉네임 경고 배지를 누르면 상단 닉네임 입력칸으로 바로 이동 */
+  els.pillNickWarn && els.pillNickWarn.addEventListener('click', () => {
+    if (!els.inpPlayerName) return;
+    els.inpPlayerName.focus();
+    if (els.inpPlayerName.select) els.inpPlayerName.select();
+  });
   els.inpPlayerName && els.inpPlayerName.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); els.inpPlayerName.blur(); }
     else if (e.key === 'Escape') {

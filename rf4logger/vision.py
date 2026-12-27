@@ -160,7 +160,8 @@ def _detect_probe(probe_img: Image.Image, W: int, H: int) -> bool:
             if lum >= 160:
                 bright += 1
         n = len(px)
-        return n > 0 and (total / n) < 115 and (bright / n) < 0.35
+        # v1.5.3 ☀️ 밝은 낮 바다·하늘 반사 대응 — 평균 밝기 115→135 · 밝은 픽셀 비율 0.35→0.45 로 완화
+        return n > 0 and (total / n) < 135 and (bright / n) < 0.45
 
     rects = []
     for i in range(len(runs)):

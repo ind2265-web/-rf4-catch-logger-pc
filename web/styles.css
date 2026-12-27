@@ -172,6 +172,9 @@ select {
 .pill.err { color: var(--red); border-color: #e0a39d; background: #fdf1ef; }
 .pill.live { color: var(--red); border-color: #e0a39d; }
 .pill.live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--red); animation: pulse 1.3s infinite; }
+/* v1.5.3 ⚠️ 공유 방 켜짐 + 닉네임 빈칸 경고 배지 — 숨김 기본(전역 [hidden]) · 보일 때만 눈에 띄게 */
+.pill.nick-warn { color: #9a3412; border-color: #e79a55; background: #fff1db; box-shadow: 0 0 0 2px rgba(217, 119, 6, .14); cursor: pointer; }
+.pill.nick-warn:hover { background: #ffe8c7; }
 
 .bar-controls { gap: 8px 12px; }
 .sound-vol { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 10px; background: #fffdf8; }
