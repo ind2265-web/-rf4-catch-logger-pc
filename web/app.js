@@ -73,6 +73,7 @@ const els = {};
   'soundDlg', 'soundClose', 'soundCancel', 'soundSave', 'dlgSoundOn', 'dlgSoundType', 'btnSoundPreview', 'soundPreviewHint',
   'selMonitor', 'monSelWrap', 'setMonitor', 'setPreset', 'inpPlayerName', 'btnRoom',
   'btnSnap', 'hotkeyLabel', 'btnSettings', 'btnHelp', 'tableCount', 'btnClearAll', 'ocrGuide',
+  'todayTrophyShelf',
   'clipList', 'recordsEmpty', 'storageInfo', 'lastLogLine', 'btnReportPng', 'btnSheetPng',
   'reportPaper', 'clipDlg', 'clipDlgTitle', 'clipDlgSub', 'clipDlgClose', 'clipDlgImg', 'clipDlgMeta',
   'settingsDlg', 'settingsClose', 'settingsTitle', 'setHotkey', 'setHotkeyHint', 'setF12Folder',
@@ -656,12 +657,18 @@ function onState(s) {
   const mapIdNow = String(st.mapId || '');
   const mapChanged = mapIdNow !== APP.lastMapId;
   const prevMapId = APP.lastMapId;
-  /* --- v1.5.5 📅 자정이 지나 날짜가 바뀌면 날짜 구분선의 (오늘)/(어제) 표시를 다시 그린다 (스크롤 위치 유지) --- */
+  /* --- v1.5.5 📅 자정이 지나 날짜가 바뀌면 날짜 구분선의 (오늘)/(어제) 표시를 다시 그린다 (스크롤 위치 유지) ---
+     v1.5.6 🏆 오늘 트로피 전시도 같은 날짜 기준이라 함께 초기화한다 (메모장이 비어 구분선이 없어도 전시 띠는 다시 그린다) */
   const notepadDayNow = dateOf(Date.now());
-  if (APP.notepadDaySig && notepadDayNow && APP.notepadDaySig !== notepadDayNow && els.clipList && els.clipList.querySelectorAll('.clip-date-divider').length) {
-    const notepadTop = els.clipList.scrollTop;
-    renderNotepad();
-    els.clipList.scrollTop = notepadTop;
+  if (APP.notepadDaySig && notepadDayNow && APP.notepadDaySig !== notepadDayNow) {
+    if (els.clipList && els.clipList.querySelectorAll('.clip-date-divider').length) {
+      const notepadTop = els.clipList.scrollTop;
+      renderNotepad();
+      els.clipList.scrollTop = notepadTop;
+    } else {
+      renderTodayTrophyShelf();
+      APP.notepadDaySig = notepadDayNow;
+    }
   }
   if (recordsJson !== APP.lastRecordsJson || settingsKey !== APP.lastSettingsKey) {
     const recordsChanged = recordsJson !== APP.lastRecordsJson;
@@ -942,6 +949,96 @@ function notepadDateDividerHtml(key, count) {
     `<span class="clip-date-count"> · ${count}마리</span></div>`;
 }
 
+/* ---------- v1.5.6 🏆 오늘 트로피 전시 ----------
+   조과 메모장 헤더의 🧹 이 수역 비우기 오른쪽에 오늘(로컬 날짜) 잡은 트로피 등급만 최신순으로 전시한다.
+   - 🏆 트로피(trophy) · 👑 슈퍼트로피(super_trophy) · 💎 희귀(rare) 만 포함, 평범한 ✓ 가치있음(valuable)은 제외
+   - 자정이 지나 날짜가 바뀌면 자동으로 비워진다 (onState 의 날짜 변경 감지 + dateOf(capturedAt) === 오늘)
+   - 배지를 누르면 openClip(id) 로 그 스냅을 바로 크게 본다 (툴팁에 하루 안 번호·어종·무게·길이·시각·좌표) */
+const TROPHY_SHELF_GRADES = ['trophy', 'super_trophy', 'rare'];
+const TROPHY_SHELF_META = {
+  trophy: { icon: '🏆', cls: 'ts-trophy', label: '트로피' },
+  super_trophy: { icon: '👑', cls: 'ts-super', label: '슈퍼트로피' },
+  rare: { icon: '💎', cls: 'ts-rare', label: '희귀' },
+};
+
+function trophyShelfGradesOf(r) {
+  return gradeTokens(r && r.grade).filter((t) => TROPHY_SHELF_GRADES.includes(t));
+}
+
+/* 한 줄 전시용 짧은 무게 — 1kg 미만은 g, 그 이상은 1~2자리 kg (예: 134g · 1.8kg · 18.5kg) */
+function trophyShelfWeightShort(g) {
+  if (g == null || !Number.isFinite(+g) || +g <= 0) return '';
+  const v = +g;
+  if (v >= 1000) {
+    const dec = v >= 10000 ? 1 : 2;
+    return `${Number((v / 1000).toFixed(dec))}kg`;
+  }
+  return `${Math.round(v)}g`;
+}
+
+function trophyShelfFishLabel(r) {
+  const f = String((r && r.fish) || '').trim();
+  if (f) return f;
+  const st = r && r.ocrStatus;
+  if (st === 'pending') return '인식 중…';
+  if (st === 'unavailable') return 'OCR 미설치';
+  if (st === 'failed') return '인식 실패';
+  return '어종 미인식';
+}
+
+/* 오늘(로컬) 잡은 트로피 기록만 — 최신순(recs 순서와 무관하게 잡은 시각 내림차순) */
+function todayTrophyRecords(recs) {
+  const todayKey = dateOf(Date.now());
+  const out = [];
+  (Array.isArray(recs) ? recs : []).forEach((r, idx) => {
+    if (!r || dateOf(r.capturedAt) !== todayKey) return;
+    const grades = trophyShelfGradesOf(r);
+    if (!grades.length) return;
+    // GRADE_ORDER(trophy < super_trophy < rare) 중 가장 높은 배지를 대표 아이콘으로 쓴다
+    out.push({ r, idx, grade: grades[grades.length - 1] });
+  });
+  out.sort((a, b) => {
+    const ta = notepadTsOf(a.r), tb = notepadTsOf(b.r);
+    const fa = Number.isFinite(ta) ? ta : -Infinity;
+    const fb = Number.isFinite(tb) ? tb : -Infinity;
+    if (fa !== fb) return fb - fa;
+    return a.idx - b.idx;
+  });
+  return out;
+}
+
+function trophyShelfTooltipOf(r, num) {
+  const weight = fmtWeightLong(r && r.weightG);
+  const length = (r && r.lengthCm != null && Number.isFinite(+r.lengthCm)) ? fmtLengthShort(r.lengthCm) : '—';
+  const coord = coordText(r && r.x, r && r.y) || '—';
+  return `#${num} · ${trophyShelfFishLabel(r)} · 무게 ${weight} · 길이 ${length} · 잡은 시각 ${clockSecOf(r && r.capturedAt)} · 좌표 ${coord}`;
+}
+
+function renderTodayTrophyShelf() {
+  if (!els.todayTrophyShelf) return;
+  const s = APP.state;
+  const recs = (s && s.records) || [];
+  APP.notepadDaySig = dateOf(Date.now());
+  const items = todayTrophyRecords(recs);
+  if (!items.length) {
+    els.todayTrophyShelf.innerHTML = `<span class="today-trophy-empty" title="오늘 잡은 트로피가 아직 없어요 — 🏆 트로피 · 👑 슈퍼트로피 · 💎 희귀 어종을 잡으면 여기에 전시됩니다 (자정에 초기화)">🏆 오늘 트로피 아직 없음</span>`;
+    return;
+  }
+  const chips = items.map(({ r, idx, grade }) => {
+    const meta = TROPHY_SHELF_META[grade];
+    const num = dailyNumOfRecord(recs, idx);
+    const fish = trophyShelfFishLabel(r);
+    const wShort = trophyShelfWeightShort(r.weightG);
+    const tip = trophyShelfTooltipOf(r, num);
+    const aria = `${meta.label} ${fish}${wShort ? ' ' + wShort : ''} — 스냅 크게 보기`;
+    return `<button type="button" class="today-trophy-chip ${meta.cls}" data-id="${esc(r.id)}" data-grade="${esc(grade)}" title="${esc(tip)}" aria-label="${esc(aria)}">` +
+      `<span class="tt-ico" aria-hidden="true">${meta.icon}</span> <span class="tt-fish">${esc(fish)}</span>` +
+      (wShort ? ` <span class="tt-weight">${esc(wShort)}</span>` : '') + `</button>`;
+  }).join('');
+  els.todayTrophyShelf.innerHTML = `<span class="today-trophy-count" title="오늘 잡은 트로피 ${items.length}마리 — 자정이 지나면 자동으로 초기화됩니다">` +
+    `<span class="tt-ico" aria-hidden="true">🏆</span> 오늘 트로피 <b>${items.length}</b></span>` + chips;
+}
+
 function renderNotepad() {
   const s = APP.state; if (!s || !els.clipList) return;
   const recs = s.records || [];
@@ -951,6 +1048,8 @@ function renderNotepad() {
   els.clipList.innerHTML = groups.map((g) =>
     notepadDateDividerHtml(g.key, g.count) + g.items.map((it) => clipRowHtml(it.r, it.num)).join('')
   ).join('');
+  // v1.5.6 🏆 오늘 트로피 전시도 메모장과 같은 날짜 기준으로 함께 갱신
+  renderTodayTrophyShelf();
 }
 
 function updateClipRowInPlace() {
@@ -1003,6 +1102,8 @@ function updateClipRowInPlace() {
     });
   });
   APP.notepadDaySig = dateOf(Date.now());
+  // v1.5.6 🏆 OCR 완료·직접 수정으로 행 내용만 바뀌어도 오늘 트로피 전시를 함께 맞춘다
+  renderTodayTrophyShelf();
 }
 
 /* --------------------------------------------------------------------------
@@ -3794,6 +3895,12 @@ function bindEvents() {
     if (e.target.closest('[data-act]')) return;
     e.preventDefault(); openClip(row.dataset.id);
   });
+  // v1.5.6 🏆 오늘 트로피 전시 배지를 누르면 그 스냅을 바로 크게 연다
+  els.todayTrophyShelf && els.todayTrophyShelf.addEventListener('click', (e) => {
+    const chip = e.target.closest('.today-trophy-chip');
+    if (!chip || !chip.dataset.id) return;
+    openClip(chip.dataset.id);
+  });
 
   window.addEventListener('resize', () => {
     clearTimeout(APP._rsz);
@@ -3876,6 +3983,9 @@ function init() {
     // v1.5.5 📅 날짜 구분선 · 하루마다 #1 초기화
     groupRecordsByDate, dailyNumOfRecord, notepadDateDividerHtml, renderNotepad, updateClipRowInPlace,
     NOTEPAD_UNKNOWN_DATE, notepadDateRelOf, notepadDateKeyOf,
+    // v1.5.6 🏆 오늘 트로피 전시
+    renderTodayTrophyShelf, todayTrophyRecords, trophyShelfGradesOf, trophyShelfWeightShort, trophyShelfFishLabel,
+    trophyShelfTooltipOf, TROPHY_SHELF_GRADES, TROPHY_SHELF_META,
     REPORT_BUCKETS, reportBucketHour, reportBucketIndex, reportBucketKey, RP_LAYOUT, reportCanvasHeight, drawTimeChart,
     uiPing, uiBye,
     // v1.4.6 💰 오늘 은화 배지 · 📅 일·주·월 기록
