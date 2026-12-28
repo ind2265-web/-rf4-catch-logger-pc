@@ -164,6 +164,8 @@ const APP = {
   lastChimes: null,
   // v1.5.1 📐 조과 메모장 높이 = 수역 지도 카드 높이 (ResizeObserver)
   mapRO: null,
+  // v1.5.5 📅 날짜 구분선이 가리키는 ‘오늘’ 날짜 키 — 자정이 지나 바뀌면 (오늘)/(어제) 표시를 다시 그린다
+  notepadDaySig: null,
 };
 
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -654,6 +656,13 @@ function onState(s) {
   const mapIdNow = String(st.mapId || '');
   const mapChanged = mapIdNow !== APP.lastMapId;
   const prevMapId = APP.lastMapId;
+  /* --- v1.5.5 📅 자정이 지나 날짜가 바뀌면 날짜 구분선의 (오늘)/(어제) 표시를 다시 그린다 (스크롤 위치 유지) --- */
+  const notepadDayNow = dateOf(Date.now());
+  if (APP.notepadDaySig && notepadDayNow && APP.notepadDaySig !== notepadDayNow && els.clipList && els.clipList.querySelectorAll('.clip-date-divider').length) {
+    const notepadTop = els.clipList.scrollTop;
+    renderNotepad();
+    els.clipList.scrollTop = notepadTop;
+  }
   if (recordsJson !== APP.lastRecordsJson || settingsKey !== APP.lastSettingsKey) {
     const recordsChanged = recordsJson !== APP.lastRecordsJson;
     APP.lastRecordsJson = recordsJson;
@@ -662,7 +671,8 @@ function onState(s) {
       const prevRecs = APP._lastRecords || [];
       const sameIds = prevRecs.length === s.records.length && prevRecs.every((r, i) => r.id === s.records[i].id);
       APP._lastRecords = s.records;
-      if (sameIds && els.clipList && els.clipList.children.length === s.records.length) updateClipRowInPlace();
+      // v1.5.5 📅 날짜 구분선이 끼어 있어도 ‘행(.clip-row) 수’로 같은 목록인지 확인한다
+      if (sameIds && els.clipList && els.clipList.querySelectorAll('.clip-row').length === s.records.length) updateClipRowInPlace();
       else renderNotepad();
       // v1.4.6 📅 주간·월간 기록은 전체 수역 합산 — 조과가 바뀌면 전체 기록도 다시 받아 온다
       fetchAllRecords();
@@ -850,33 +860,149 @@ function clipRowHtml(r, num) {
   </article>`;
 }
 
+/* ---------- v1.5.5 📅 날짜 구분선 · 하루마다 #1 로 초기화 ---------- */
+const NOTEPAD_UNKNOWN_DATE = '날짜 미상';
+
+function notepadDateKeyOf(r) {
+  const ms = r && r.capturedAt;
+  if (ms == null || ms === '') return NOTEPAD_UNKNOWN_DATE;
+  return dateOf(ms) || NOTEPAD_UNKNOWN_DATE;
+}
+
+/* 오늘 · 어제면 ‘(오늘)’ · ‘(어제)’ 를 붙이기 위한 이름 */
+function notepadDateRelOf(dateKey) {
+  if (!dateKey || dateKey === NOTEPAD_UNKNOWN_DATE) return '';
+  const now = new Date();
+  if (dateKey === dateOf(now.getTime())) return '오늘';
+  const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (dateKey === dateOf(yest.getTime())) return '어제';
+  return '';
+}
+
+function notepadTsOf(r) {
+  const ms = r && r.capturedAt;
+  if (ms == null || ms === '') return NaN;
+  const v = Number(ms);
+  if (Number.isFinite(v)) return v;
+  const t = Date.parse(String(ms));
+  return Number.isFinite(t) ? t : NaN;
+}
+
+/* 최신순(recs[0] = 가장 최신) 기록을 날짜별로 묶는다.
+   날짜 묶음은 최신 날짜가 먼저 오고, 날짜가 없거나 잘못된 기록은 ‘날짜 미상’ 한 묶음으로 맨 아래에 모인다.
+   하루 안에서도 잡은 시각 기준 최신순으로 놓고, 그날 가장 오래된 조과가 #1 · 가장 최신 조과가 #count 가 된다. */
+function groupRecordsByDate(recs) {
+  const byKey = new Map();
+  (Array.isArray(recs) ? recs : []).forEach((r) => {
+    const key = notepadDateKeyOf(r);
+    let g = byKey.get(key);
+    if (!g) { g = { key, recs: [] }; byKey.set(key, g); }
+    g.recs.push(r);
+  });
+  const groups = Array.from(byKey.values()).sort((a, b) => {
+    if (a.key === NOTEPAD_UNKNOWN_DATE) return 1;
+    if (b.key === NOTEPAD_UNKNOWN_DATE) return -1;
+    return a.key < b.key ? 1 : a.key > b.key ? -1 : 0;
+  });
+  return groups.map((g) => {
+    const items = g.recs.slice();
+    if (g.key !== NOTEPAD_UNKNOWN_DATE) {
+      items.sort((a, b) => {
+        const ta = notepadTsOf(a), tb = notepadTsOf(b);
+        if (!Number.isFinite(ta) || !Number.isFinite(tb)) return 0;
+        return tb - ta;
+      });
+    }
+    const count = items.length;
+    return { key: g.key, count, items: items.map((r, i) => ({ r, num: count - i })) };
+  });
+}
+
+/* 하루 안에서의 #번호 — 메모장 행 · 크게 보기 · 직접 수정 창이 같은 번호를 쓴다 */
+function dailyNumOfRecord(recs, idx) {
+  const list = Array.isArray(recs) ? recs : [];
+  const r = list[idx];
+  if (!r) return 0;
+  const key = notepadDateKeyOf(r);
+  const g = groupRecordsByDate(list).find((x) => x.key === key);
+  if (!g) return 0;
+  const pos = g.items.findIndex((it) => it.r === r || (it.r && r.id != null && it.r.id === r.id));
+  return pos < 0 ? 0 : g.items[pos].num;
+}
+
+function notepadDateDividerHtml(key, count) {
+  const unknown = !key || key === NOTEPAD_UNKNOWN_DATE;
+  const rel = notepadDateRelOf(key);
+  const cls = 'clip-date-divider' + (unknown ? ' unknown' : '') + (rel === '오늘' ? ' today' : '');
+  const label = unknown
+    ? '📅 날짜 미상'
+    : `📅 ${esc(key)}` + (rel ? ` <em class="clip-date-rel">(${esc(rel)})</em>` : '');
+  return `<div class="${cls}" data-date="${esc(key || NOTEPAD_UNKNOWN_DATE)}" role="separator">` +
+    `<span class="clip-date-label">${label}</span>` +
+    `<span class="clip-date-count"> · ${count}마리</span></div>`;
+}
+
 function renderNotepad() {
   const s = APP.state; if (!s || !els.clipList) return;
   const recs = s.records || [];
-  const n = recs.length;
-  // recs[0] 이 가장 최신 — #번호는 오래된 것부터 #1
-  els.clipList.innerHTML = recs.map((r, i) => clipRowHtml(r, n - i)).join('');
+  // v1.5.5 📅 날짜 구분선을 넣고 하루마다 #1부터 다시 센다 (recs[0] 이 가장 최신)
+  const groups = groupRecordsByDate(recs);
+  APP.notepadDaySig = dateOf(Date.now());
+  els.clipList.innerHTML = groups.map((g) =>
+    notepadDateDividerHtml(g.key, g.count) + g.items.map((it) => clipRowHtml(it.r, it.num)).join('')
+  ).join('');
 }
 
 function updateClipRowInPlace() {
   // OCR이 끝난 행만 조용히 다시 그려 스크롤 위치를 유지한다
-  const s = APP.state; if (!s) return;
+  const s = APP.state; if (!s || !els.clipList) return;
+  const recs = s.records || [];
+  const groups = groupRecordsByDate(recs);
   const prev = els.clipList.querySelectorAll('.clip-row');
-  if (prev.length !== s.records.length) { renderNotepad(); return; }
-  const n = s.records.length;
-  s.records.forEach((r, i) => {
-    const el = prev[i];
-    if (!el || el.dataset.id !== r.id) return;
-    const tmp = document.createElement('div');
-    tmp.innerHTML = clipRowHtml(r, n - i);
-    const fresh = tmp.firstElementChild;
-    const oldLine1 = el.querySelector('.clip-line1');
-    const freshLine1 = fresh.querySelector('.clip-line1');
-    if (oldLine1 && freshLine1 && oldLine1.outerHTML !== freshLine1.outerHTML) oldLine1.replaceWith(freshLine1);
-    const oldLine2 = el.querySelector('.clip-line2');
-    const freshLine2 = fresh.querySelector('.clip-line2');
-    if (oldLine2 && freshLine2 && oldLine2.outerHTML !== freshLine2.outerHTML) oldLine2.replaceWith(freshLine2);
+  const divs = els.clipList.querySelectorAll('.clip-date-divider');
+  // v1.5.5 📅 행 수 · 날짜 묶음(구분선 날짜와 순서 · 그날 행 순서)이 바뀌었으면 전체를 다시 그린다
+  const domOrder = [];
+  Array.from(els.clipList.children).forEach((el) => {
+    if (el.classList.contains('clip-date-divider')) domOrder.push('D:' + (el.dataset.date || ''));
+    else if (el.classList.contains('clip-row')) domOrder.push('R:' + (el.dataset.id || ''));
   });
+  const freshOrder = [];
+  groups.forEach((g) => {
+    freshOrder.push('D:' + g.key);
+    g.items.forEach((it) => freshOrder.push('R:' + (it.r && it.r.id != null ? it.r.id : '')));
+  });
+  if (prev.length !== recs.length || divs.length !== groups.length || domOrder.length !== freshOrder.length ||
+      domOrder.some((k, i) => k !== freshOrder[i])) { renderNotepad(); return; }
+  let i = -1;
+  groups.forEach((g, gi) => {
+    const d = divs[gi];
+    if (d) {
+      const tmpD = document.createElement('div');
+      tmpD.innerHTML = notepadDateDividerHtml(g.key, g.count);
+      const freshD = tmpD.firstElementChild;
+      if (freshD && d.outerHTML !== freshD.outerHTML) d.replaceWith(freshD);
+    }
+    g.items.forEach((it) => {
+      i++;
+      const r = it.r;
+      const el = prev[i];
+      if (!el || el.dataset.id !== r.id) return;
+      const tmp = document.createElement('div');
+      tmp.innerHTML = clipRowHtml(r, it.num);
+      const fresh = tmp.firstElementChild;
+      const oldNum = el.querySelector('.clip-num');
+      const freshNum = fresh.querySelector('.clip-num');
+      if (oldNum && freshNum && oldNum.outerHTML !== freshNum.outerHTML) oldNum.replaceWith(freshNum);
+      const oldLine1 = el.querySelector('.clip-line1');
+      const freshLine1 = fresh.querySelector('.clip-line1');
+      if (oldLine1 && freshLine1 && oldLine1.outerHTML !== freshLine1.outerHTML) oldLine1.replaceWith(freshLine1);
+      const oldLine2 = el.querySelector('.clip-line2');
+      const freshLine2 = fresh.querySelector('.clip-line2');
+      if (oldLine2 && freshLine2 && oldLine2.outerHTML !== freshLine2.outerHTML) oldLine2.replaceWith(freshLine2);
+      if (el.title !== fresh.title) el.title = fresh.title;
+    });
+  });
+  APP.notepadDaySig = dateOf(Date.now());
 }
 
 /* --------------------------------------------------------------------------
@@ -892,7 +1018,8 @@ function openClip(id) {
   const idx = (s.records || []).findIndex((r) => r.id === id);
   if (idx < 0) return;
   const r = s.records[idx];
-  const num = s.records.length - idx;
+  // v1.5.5 📅 메모장 행과 같은 하루 안 번호 (#1 은 그날 가장 오래된 조과)
+  const num = dailyNumOfRecord(s.records, idx);
   APP.selectedClipId = id;
   els.clipDlgTitle.textContent = `#${num} · ${r.fish || (r.ocrStatus === 'pending' ? 'OCR 인식 중…' : '어종 미인식')}`;
   els.clipDlgSub.textContent = `${dateOf(r.capturedAt)} ${clockSecOf(r.capturedAt)} · 플레이 ${r.playTimeSec != null ? fmtPlayTime(r.playTimeSec) : '—'} · ${srcLabel(r)}`;
@@ -953,7 +1080,8 @@ function openEditCatch(id) {
   const idx = (s.records || []).findIndex((r) => r.id === id);
   if (idx < 0) return;
   const r = s.records[idx];
-  const num = s.records.length - idx;
+  // v1.5.5 📅 메모장 행과 같은 하루 안 번호
+  const num = dailyNumOfRecord(s.records, idx);
   APP.editCatchId = id;
   loadSpeciesList(false);
   if (els.editCatchTitle) els.editCatchTitle.textContent = `✏️ 조과 직접 수정 · #${num}`;
@@ -3745,6 +3873,9 @@ function init() {
     commitPlayerName, openRoom, saveRoom, renderRoomInfo,
     openMonitorPicker, loadMonitorPreviews, renderMonitorCards, pickMonitor,
     gradeTokens, gradePillsHtml, fmtSilver, silverHtml, reportKpiItems, clipRowHtml,
+    // v1.5.5 📅 날짜 구분선 · 하루마다 #1 초기화
+    groupRecordsByDate, dailyNumOfRecord, notepadDateDividerHtml, renderNotepad, updateClipRowInPlace,
+    NOTEPAD_UNKNOWN_DATE, notepadDateRelOf, notepadDateKeyOf,
     REPORT_BUCKETS, reportBucketHour, reportBucketIndex, reportBucketKey, RP_LAYOUT, reportCanvasHeight, drawTimeChart,
     uiPing, uiBye,
     // v1.4.6 💰 오늘 은화 배지 · 📅 일·주·월 기록
