@@ -227,13 +227,252 @@ def detect_catch_popup(frame: Frame) -> bool:
     """전체 화면(또는 버튼 영역을 포함하는 프레임)에서 조과 창이 떠 있는지."""
     reg = catch_button_region(frame.W, frame.H)
     sx, sy, sw, sh = pixel_rect(reg, frame.W, frame.H)
-    if sw < 60 or sh < 30:
+    if sw >= 60 and sh >= 30:
+        probe = frame.crop(sx, sy, sx + sw, sy + sh)
+        if probe is not None and _detect_probe(probe, frame.W, frame.H):
+            return True
+    # v1.5.7 🃏 아래 보관하기·풀어주기 버튼 대신 가운데 ‘확인’ 버튼 + 보라 카드 배지가 뜨는 새 카드 팝업
+    return detect_newcard_popup(frame)
+
+
+# ---------------------------------------------------------------------------
+# 1-a) v1.5.7 🃏 새 카드 (New Card) 팝업 감지
+#      조과 창 아래 보관하기·풀어주기 두 버튼이 사라지고 화면 가운데 ‘확인’ 흰 테두리
+#      버튼 + 그 위 보라색 카드 배지가 뜨는 조과 팝업 (예: 레어 트로피 신규 카드).
+# ---------------------------------------------------------------------------
+# 3840×2160 실제 스크린샷(2027-01-03 대서양 꽁치 · 레어 트로피 · 새 카드) 실측:
+#   · 모달 패널  x 1380~2459 (폭 1080px = 0.500H) · y 1068~1687 (높이 620px = 0.287H) · 바탕 RGB(64,64,64)
+#   · 확인 버튼 흰 테두리 x 1742~2097 (356px = 0.1648H) · y 1586~1653 (68px = 0.0315H)
+#     중심 (0.500W, 0.7498H) · 테두리 두께 ≈4px (0.0019H) · 안쪽 ‘확인’ 흰 글씨
+#   · 보라 카드 배지 원 중심 (0.500W, 0.4738H) · 지름 180px = 0.0833H · RGB(138,108,224) · 안에 흰 카드 아이콘
+# 감지 비용: 확인 ROI(4K 604×151)를 304×76 으로 줄인 픽셀 검사 ≈0.7ms · 보라 배지 ROI(4K 260×259) ≈0.4ms.
+# 보라 배지 검사는 확인 버튼 검사를 통과했을 때만 하므로, 팝업이 없을 때 추가 부담은 확인 검사뿐이다.
+NEWCARD_CONFIRM_HALF_W = 0.14      # 확인 버튼 ROI 반폭 / H
+NEWCARD_CONFIRM_TOP = 0.705        # 확인 버튼 ROI 위 / H
+NEWCARD_CONFIRM_BOT = 0.775        # 확인 버튼 ROI 아래 / H
+NEWCARD_BADGE_HALF = 0.06          # 보라 카드 배지 ROI 반폭·반높이 / H
+NEWCARD_BADGE_CY = 0.4738          # 보라 카드 배지 중심 y / H
+
+
+def _centered_rect(W, H, half_w, y0, y1):
+    """화면 가로 가운데(W/2) 기준 픽셀 사각형 (sx, sy, sw, sh)."""
+    cx = W / 2.0
+    sx = clamp(int(round(cx - half_w)), 0, max(0, W - 2))
+    ex = clamp(int(round(cx + half_w)), sx + 2, W)
+    sy = clamp(int(round(y0)), 0, max(0, H - 2))
+    ey = clamp(int(round(y1)), sy + 2, H)
+    return sx, sy, ex - sx, ey - sy
+
+
+def newcard_confirm_region(W: int, H: int):
+    """v1.5.7 🃏 가운데 ‘확인’ 흰 테두리 버튼 ROI (화면 픽셀 sx, sy, sw, sh)."""
+    return _centered_rect(W, H, NEWCARD_CONFIRM_HALF_W * H, NEWCARD_CONFIRM_TOP * H, NEWCARD_CONFIRM_BOT * H)
+
+
+def newcard_badge_region(W: int, H: int):
+    """v1.5.7 🃏 가운데 보라색 카드 배지 ROI (화면 픽셀 sx, sy, sw, sh)."""
+    cy = NEWCARD_BADGE_CY * H
+    half = NEWCARD_BADGE_HALF * H
+    return _centered_rect(W, H, half, cy - half, cy + half)
+
+
+def _bright_white_mask(img: Image.Image, min_v: int = 190, sat_max: int = 45):
+    """밝은 흰 픽셀(min > min_v, max-min < sat_max) 마스크 (L, 0/255)."""
+    r, g, b = img.split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    sat = ImageChops.subtract(mx, mn)
+    return ImageChops.darker(
+        mn.point(lambda v: 255 if v > min_v else 0),
+        sat.point(lambda v: 255 if v < sat_max else 0),
+    )
+
+
+def _neutral_gray_mask(img: Image.Image, lo: int = 35, hi: int = 120, sat_max: int = 35):
+    """모달 바탕 같은 무채색 회색(lo ≤ min ≤ hi, max-min < sat_max) 마스크 (L, 0/255)."""
+    r, g, b = img.split()
+    mx = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    mn = ImageChops.darker(ImageChops.darker(r, g), b)
+    sat = ImageChops.subtract(mx, mn)
+    return ImageChops.darker(
+        mn.point(lambda v: 255 if lo <= v <= hi else 0),
+        sat.point(lambda v: 255 if v < sat_max else 0),
+    )
+
+
+def detect_newcard_confirm(crop_img: Image.Image) -> bool:
+    """v1.5.7 🃏 새 카드 팝업의 ‘확인’ 버튼(흰 테두리 둥근 사각형 + 어두운 모달 바탕 + 흰 글씨)인지.
+
+    `crop_img` 는 `newcard_confirm_region(W, H)` 만큼 잘라 온 ROI(4K 604×151)다.
+    어떤 해상도에서도 같은 비율이 되도록 304×76 으로 줄인 뒤 C 픽셀 연산만 쓴다(≈0.7ms).
+    ① 위·아래 가로 흰 테두리 줄(폭 ≥ ROI 34%)이 ② 세로 간격 0.24~0.60×높이로 떨어져 있고
+    ③ 좌우 세로 흰 테두리로 이어지며 ④ 가운데가 회색 모달 바탕 + 흰 글씨이고
+    ⑤ 버튼 바깥 ROI 대부분이 회색 모달 바탕일 때만 True.
+    """
+    try:
+        if crop_img is None or crop_img.width < 40 or crop_img.height < 10:
+            return False
+        im = crop_img.convert("RGB").resize((304, 76), Image.BOX)
+        rw, rh = im.size
+        mask = _bright_white_mask(im)
+        rowc = [v * rw / 255.0 for v in mask.resize((1, rh), Image.BOX).tobytes()]
+        thr = rw * 0.34
+        groups = []
+        for y, c in enumerate(rowc):
+            if c >= thr:
+                if groups and y - groups[-1][-1] <= 1:
+                    groups[-1].append(y)
+                else:
+                    groups.append([y])
+        if len(groups) < 2:
+            return False
+        top = max(groups[0], key=lambda y: rowc[y])
+        bot = max(groups[-1], key=lambda y: rowc[y])
+        gap = bot - top
+        if not (rh * 0.24 <= gap <= rh * 0.60):
+            return False
+
+        def x_range_at(y):
+            row = mask.crop((0, y, rw, y + 1)).tobytes()
+            xs = [x for x, v in enumerate(row) if v]
+            if not xs:
+                return None
+            return xs[0], xs[-1] + 1
+
+        tx = x_range_at(top)
+        bx = x_range_at(bot)
+        if not tx or not bx:
+            return False
+        (a0, b0), (a1, b1) = tx, bx
+        bw = b0 - a0
+        bw2 = b1 - a1
+        if bw < rw * 0.38 or bw > rw * 0.92 or bw2 < rw * 0.38 or bw2 > rw * 0.92:
+            return False
+        if abs(a0 - a1) > rw * 0.04 or abs(b0 - b1) > rw * 0.04:
+            return False
+        if abs((a0 + b0) / 2.0 - rw / 2.0) > rw * 0.05 or abs((a1 + b1) / 2.0 - rw / 2.0) > rw * 0.05:
+            return False
+        # 좌우 세로 테두리
+        colc = [v * rh / 255.0 for v in mask.resize((rw, 1), Image.BOX).tobytes()]
+        left = max(colc[a0:min(rw, a0 + 4)])
+        right = max(colc[max(0, b0 - 4):b0])
+        if left < gap * 0.6 or right < gap * 0.6:
+            return False
+        # 버튼 안쪽 — 회색 모달 바탕 + 흰 글씨(‘확인’)
+        ix0 = a0 + 3
+        ix1 = b0 - 3
+        iy0 = top + 3
+        iy1 = bot - 3
+        if ix1 - ix0 < 10 or iy1 - iy0 < 4:
+            return False
+        inner = im.crop((ix0, iy0, ix1, iy1))
+        na = inner.width * inner.height
+        gfrac = _neutral_gray_mask(inner, 35, 120, 35).histogram()[255] / float(na)
+        wfrac = _bright_white_mask(inner, 180, 50).histogram()[255] / float(na)
+        if gfrac < 0.55 or wfrac < 0.02 or wfrac > 0.45:
+            return False
+        # 버튼 바깥 ROI — 회색 모달 바탕 비율
+        mfrac = _neutral_gray_mask(im, 35, 115, 30).histogram()[255] / float(rw * rh)
+        if mfrac < 0.45:
+            return False
+        return True
+    except Exception:
         return False
-    probe = frame.crop(sx, sy, sx + sw, sy + sh)
-    if probe is None:
-        # 프레임(위쪽 띠)이 버튼 영역을 담고 있지 않으면 감지 불가
+
+
+def _purple_mask(img: Image.Image):
+    """보라색(레어 트로피·새 카드 배지) 픽셀 마스크 — b가 가장 크고 b-g≥55 · r≥g-14."""
+    r, g, b = img.split()
+    m1 = ImageChops.subtract(b, g).point(lambda v: 255 if v >= 55 else 0)
+    m2 = b.point(lambda v: 255 if v >= 120 else 0)
+    m3 = ImageChops.subtract(b, r).point(lambda v: 255 if v >= 1 else 0)
+    m4 = ImageChops.subtract(g, r).point(lambda v: 255 if v <= 14 else 0)
+    return ImageChops.multiply(ImageChops.multiply(m1, m2), ImageChops.multiply(m3, m4))
+
+
+def detect_newcard_badge(crop_img: Image.Image) -> bool:
+    """v1.5.7 🃏 새 카드 팝업 위쪽의 보라색 카드 배지 원(안에 흰 카드 아이콘)인지.
+
+    `crop_img` 는 `newcard_badge_region(W, H)` 만큼 잘라 온 ROI(4K 260×259)다.
+    96×96 으로 줄여 보라 픽셀 비율 → 정사각형에 가까운 원형 bbox → 가운데 흰 카드 아이콘을 확인한다(≈0.4ms).
+    """
+    try:
+        if crop_img is None or crop_img.width < 20 or crop_img.height < 10:
+            return False
+        im = crop_img.convert("RGB").resize((96, 96), Image.BOX)
+        mask = _purple_mask(im)
+        purple = mask.histogram()[255]
+        frac = purple / float(96 * 96)
+        if frac < 0.12 or frac > 0.75:
+            return False
+        bb = mask.getbbox()
+        if not bb:
+            return False
+        x0, y0, x1, y1 = bb
+        bw = x1 - x0
+        bh = y1 - y0
+        if bw < 14 or bh < 14:
+            return False
+        if not (0.72 <= bw / float(bh) <= 1.38):
+            return False
+        if bw < 96 * 0.45 or bw > 96 * 0.95:
+            return False
+        cx = (x0 + x1) / 2.0
+        cy = (y0 + y1) / 2.0
+        if abs(cx - 48) > 96 * 0.10 or abs(cy - 48) > 96 * 0.10:
+            return False
+        fill = purple / float(bw * bh)
+        if fill < 0.35 or fill > 0.85:
+            return False
+        # 원형 검사 — bbox 네 모서리는 보라 원 밖(배경)이어야 한다 (꽉 찬 보라 사각형 거부)
+        cs = max(3, int(bw * 0.12))
+        corner = 0
+        for ccx, ccy in ((x0, y0), (x1 - cs, y0), (x0, y1 - cs), (x1 - cs, y1 - cs)):
+            corner += mask.crop((ccx, ccy, ccx + cs, ccy + cs)).histogram()[255]
+        if corner / float(4 * cs * cs) > 0.12:
+            return False
+        # 배지 가운데 흰 카드 아이콘
+        ix0 = int(x0 + bw * 0.18)
+        ix1 = int(x1 - bw * 0.18)
+        iy0 = int(y0 + bh * 0.18)
+        iy1 = int(y1 - bh * 0.18)
+        if ix1 - ix0 < 4 or iy1 - iy0 < 4:
+            return False
+        inner = im.crop((ix0, iy0, ix1, iy1))
+        wfrac = _bright_white_mask(inner, 170, 60).histogram()[255] / float(inner.width * inner.height)
+        if wfrac < 0.10:
+            return False
+        return True
+    except Exception:
         return False
-    return _detect_probe(probe, frame.W, frame.H)
+
+
+def detect_newcard_popup(frame) -> bool:
+    """v1.5.7 🃏 새 카드(New Card) 조과 팝업 — Frame 또는 PIL 이미지/경로에서 확인 버튼 → 보라 배지 순으로 검사."""
+    try:
+        if isinstance(frame, Frame):
+            W, H = frame.W, frame.H
+            sx, sy, sw, sh = newcard_confirm_region(W, H)
+            conf = frame.crop(sx, sy, sx + sw, sy + sh)
+            if conf is None or conf.width < sw * 0.9 or conf.height < sh * 0.9:
+                return False
+            if not detect_newcard_confirm(conf):
+                return False
+            bx, by, bw, bh = newcard_badge_region(W, H)
+            badge = frame.crop(bx, by, bx + bw, by + bh)
+            if badge is None or badge.width < bw * 0.9 or badge.height < bh * 0.9:
+                return False
+            return detect_newcard_badge(badge)
+        img = frame if isinstance(frame, Image.Image) else Image.open(frame)
+        img = img.convert("RGB")
+        W, H = img.size
+        sx, sy, sw, sh = newcard_confirm_region(W, H)
+        if not detect_newcard_confirm(img.crop((sx, sy, sx + sw, sy + sh))):
+            return False
+        bx, by, bw, bh = newcard_badge_region(W, H)
+        return detect_newcard_badge(img.crop((bx, by, bx + bw, by + bh)))
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -1006,13 +1245,14 @@ def name_ocr_image(clip_full: Image.Image, target_h: int = 200) -> Image.Image:
 
 
 def detect_grade_colors(img: Image.Image):
-    """색깔 배지의 색으로 등급을 보조 판별한다 (초록·연두=가치 있음, 보라=희귀 어종, 금색=트로피).
+    """색깔 배지의 색으로 등급을 보조 판별한다 (초록·연두=가치 있음, 보라·하늘파랑=희귀/레어 트로피, 금색=트로피).
 
     OCR 이 배지 글씨를 놓쳤을 때만 보조로 쓴다. 채도 높고 밝은 픽셀만 색상(hue) 구간으로
     나눈 뒤(v1.2.1):
       - 트로피(금색·호박색)는 `R > G + 15 and R >= 180 and B <= 95` 인 픽셀만. 결코 `G >= R` 불가.
         RF4 의 ‘가치 있음’ 배지는 연두색(≈156, 200, 65)이라 예전 hue 30~65 구간이 연두색
         가장자리·주변 따뜻한 배경 픽셀을 트로피로 잘못 잡았다.
+      - v1.5.7: 하늘·파랑 알약(`레어 트로피`, 실측 RGB 89,175,251 · hue ≈ 208°)도 `rare` 로 인정한다.
       - 색깔 배지는 하나의 ‘배지 알약’ 덩어리(서로 이어진 픽셀)가 **알약 모양**일 때만 인정한다 (v1.5.0).
         예전에는 같은 색 픽셀 전체를 한 개의 외접 사각형으로 묶어 검사해서, ① 클립 배지 줄의 금색
         `★ 트로피` 알약과 아래쪽 주황빛 지느러미·타임라인 노란 줄이 한 상자로 합쳐져 트로피가
@@ -1030,7 +1270,7 @@ def detect_grade_colors(img: Image.Image):
     sm = img.convert("RGB").resize((nw, nh), Image.BOX)
     data = sm.tobytes()
     total = nw * nh
-    # 1) 픽셀 분류 — 0 없음 · 1 가치 있음(초록·연두) · 2 희귀(보라) · 3 트로피(금색)
+    # 1) 픽셀 분류 — 0 없음 · 1 가치 있음(초록·연두) · 2 희귀(보라 · v1.5.7 하늘파랑 레어 트로피) · 3 트로피(금색)
     kinds = bytearray(total)
     for p in range(total):
         i = p * 3
@@ -1059,6 +1299,11 @@ def detect_grade_colors(img: Image.Image):
             kinds[p] = 1
         # ③ 희귀 어종 — 보라
         elif 235.0 <= hue <= 305.0 and b >= r and b >= g:
+            kinds[p] = 2
+        # ④ v1.5.7 🃏 레어 트로피 — 하늘·파랑 알약 (실측 RGB 89,175,251 · hue ≈ 208°)
+        #    보라(235~305°)와 파랑(185~232°)을 모두 rare 로 본다. 어두운 바다는 채도·밝기 문턱에서 먼저 걸러지고,
+        #    배지 알약 모양(가로로 넓고 촘촘함 · 가장자리 미접촉) 검사를 통과한 덩어리만 인정한다.
+        elif 185.0 <= hue <= 232.0 and b >= g and b >= r:
             kinds[p] = 2
 
     # 2) 같은 색이 이어진 덩어리(연결 요소)마다 따로 알약 모양 검사

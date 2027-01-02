@@ -562,6 +562,13 @@ class CaptureEngine:
                     self.stats["errors"] += 1
                     if self.stats["errors"] <= 3:
                         self.log(f"조과 창 감지 오류: {e}", "warn")
+                if not popup:
+                    # v1.5.7 🃏 새 카드(New Card) 팝업 — 아래 보관하기·풀어주기 두 버튼이 없을 때만
+                    # 가운데 ‘확인’ 버튼 ROI(+통과하면 보라 카드 배지 ROI)를 아주 작게 떠서 추가 확인한다.
+                    try:
+                        popup = self._new_card_popup_open(grabber, W, H)
+                    except Exception:
+                        popup = False
                 now = time.perf_counter()
                 self.stats["checks"] += 1
                 self.stats["lastDetectMs"] = round((now - t0) * 1000.0, 1)
@@ -637,6 +644,32 @@ class CaptureEngine:
         except Exception:
             return None
 
+    def _new_card_popup_open(self, grabber, W, H):
+        """v1.5.7 🃏 새 카드(New Card) 조과 팝업 확인 — 확인 버튼 ROI → 통과하면 보라 카드 배지 ROI.
+
+        평상시(팝업 없음)에는 확인 버튼 ROI(4K 604×151) 한 조각만 떠서 ≈0.7ms 픽셀 검사로 끝난다.
+        확인 버튼이 통과했을 때만 보라 배지 ROI(4K 260×259)를 떠서 ≈0.4ms 더 검사한다.
+        """
+        csx, csy, csw, csh = vision.newcard_confirm_region(W, H)
+        conf = grabber.grab_px(csx, csy, csw, csh)
+        if not vision.detect_newcard_confirm(conf):
+            return False
+        bsx, bsy, bsw, bsh = vision.newcard_badge_region(W, H)
+        badge = grabber.grab_px(bsx, bsy, bsw, bsh)
+        return vision.detect_newcard_badge(badge)
+
+    def _popup_still_open(self, probe_img, grabber, W, H):
+        """조과 창이 아직 떠 있는지 — 아래 두 버튼(기존) 또는 새 카드 팝업(확인 버튼+보라 배지)으로 확인."""
+        try:
+            if vision._detect_probe(probe_img, W, H):
+                return True
+        except Exception:
+            pass
+        try:
+            return self._new_card_popup_open(grabber, W, H)
+        except Exception:
+            return False
+
     def _check_catch(self, now, popup, probe_img, grabber, W, H, sid):
         # 예약된 ‘더 선명한 스냅 갱신’ (같은 창이 아직 떠 있을 때만)
         job = self._refresh_job
@@ -669,7 +702,7 @@ class CaptureEngine:
             if fp and self._last_fp and vision.sig_diff(fp, self._last_fp) > 8:
                 if self._pending_fp and vision.sig_diff(fp, self._pending_fp) <= 8:
                     self._pending_fp = None
-                    if vision._detect_probe(probe_img, W, H):
+                    if self._popup_still_open(probe_img, grabber, W, H):
                         self._last_fp = fp
                         self._snap_auto("popup-next", probe_img, grabber, W, H, sid)
                 else:
@@ -994,8 +1027,10 @@ class CaptureEngine:
     def _snap_auto(self, trigger, probe_img, grabber, W, H, sid):
         t0 = time.perf_counter()
         if not vision._detect_probe(probe_img, W, H):
-            self._popup_open = False
-            return None
+            # v1.5.7 🃏 새 카드 팝업 — 아래 두 버튼이 사라진 대신 확인 버튼 + 보라 카드 배지로 확인
+            if not self._new_card_popup_open(grabber, W, H):
+                self._popup_open = False
+                return None
         frame = self._grab_band_frame(grabber, W, H)
         if frame is None:
             return None
@@ -1066,7 +1101,7 @@ class CaptureEngine:
         """감지 0.32초 뒤, 같은 창이 아직 떠 있고 서명이 같으면 더 선명한 스냅으로 갱신."""
         if sid != self.session_id or not self.running:
             return
-        if not popup or not vision._detect_probe(probe_img, W, H):
+        if not popup or not self._popup_still_open(probe_img, grabber, W, H):
             return
         try:
             frame = self._grab_band_frame(grabber, W, H)

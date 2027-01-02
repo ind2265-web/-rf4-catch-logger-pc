@@ -787,12 +787,13 @@ function measureCell(label, valueTxt) {
 }
 
 /* ---------- v1.2.0: 등급 배지 · 예상 은화 ---------- */
+/* v1.5.7 🃏 rare 에는 보라 ‘희귀 어종’ 배지와 파란 ‘레어 트로피’ 배지가 모두 매핑된다 (💎 희귀) */
 const GRADE_ORDER = ['valuable', 'trophy', 'super_trophy', 'rare'];
 const GRADE_META = {
   valuable: { cls: 'g-valuable', txt: '✓ 가치있음', title: '가치 있음 등급 배지' },
   trophy: { cls: 'g-trophy', txt: '🏆 트로피', title: '트로피 등급 배지' },
   super_trophy: { cls: 'g-super', txt: '👑 슈퍼트로피', title: '슈퍼 트로피 등급 배지' },
-  rare: { cls: 'g-rare', txt: '💎 희귀', title: '희귀 어종 등급 배지' },
+  rare: { cls: 'g-rare', txt: '💎 희귀', title: '희귀 어종 · 레어 트로피 등급 배지' },
 };
 function gradeTokens(grade) {
   const raw = Array.isArray(grade) ? grade : String(grade == null ? '' : grade).split(/[,\s|/]+/);
@@ -958,7 +959,7 @@ const TROPHY_SHELF_GRADES = ['trophy', 'super_trophy', 'rare'];
 const TROPHY_SHELF_META = {
   trophy: { icon: '🏆', cls: 'ts-trophy', label: '트로피' },
   super_trophy: { icon: '👑', cls: 'ts-super', label: '슈퍼트로피' },
-  rare: { icon: '💎', cls: 'ts-rare', label: '희귀' },
+  rare: { icon: '💎', cls: 'ts-rare', label: '희귀' },   // v1.5.7: ‘레어 트로피’ 파란 배지도 rare 로 전시된다
 };
 
 function trophyShelfGradesOf(r) {

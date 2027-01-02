@@ -12,7 +12,8 @@ from . import species as _species
 
 NAME_STOP = re.compile(
     r"^(?:weight|length|keep|release|take|back|trophy|record|new|personalbest|kg|cm|g|"
-    r"무게|길이|보관|풀어|풀어주기|놓아|놓아주기|살림망|확인|취소|신기록|트로피|슈퍼트로피|슈퍼|최고기록|기록)$",
+    r"무게|길이|보관|풀어|풀어주기|놓아|놓아주기|살림망|확인|취소|신기록|트로피|슈퍼트로피|슈퍼|최고기록|기록|"
+    r"레어|레어트로피|희귀|희귀어종)$",
     re.I,
 )
 
@@ -25,9 +26,10 @@ def grade_label(grade):
     """정규 등급 문자열 → 사람이 읽는 한국어 라벨 (예: 'valuable,rare' → '가치있음·희귀')."""
     toks = normalize_grade(grade).split(",") if grade else []
     return "·".join(GRADE_LABELS.get(t, t) for t in toks if t)
+_GRADE_RARE_TROPHY = re.compile(r"(?:레어|희귀|rare)\s*[-_]?\s*(?:트로피|trophy)", re.I)
 _GRADE_SUPER = re.compile(r"슈퍼\s*트로피|super\s*-?\s*trophy", re.I)
 _GRADE_TROPHY = re.compile(r"트로피|trophy", re.I)
-_GRADE_RARE = re.compile(r"희귀\s*어종|희귀어종|\brare\b", re.I)
+_GRADE_RARE = re.compile(r"희귀\s*어종|희귀어종|희귀|레어\s*트로피|레어트로피|레어|\brare\b", re.I)
 _GRADE_VALUABLE = re.compile(r"가치\s*[있잇]음|가치있음|\bvaluable\b", re.I)
 
 
@@ -36,10 +38,14 @@ def extract_grade(text):
 
     예: '가치 있음' → 'valuable' · '슈퍼 트로피' → 'super_trophy' ·
         '가치 있음 + 희귀 어종' → 'valuable,rare'
-    '슈퍼 트로피'는 먼저 지워서 '트로피'로 이중 인식하지 않게 한다.
+        '레어 트로피' · '레어트로피' · 'rare trophy' → 'rare' (v1.5.7 파란 알약 — '트로피'로 이중 인식하지 않는다)
+    '슈퍼 트로피' · '레어 트로피'는 먼저 지워서 '트로피'로 이중 인식하지 않게 한다.
     """
     t = str(text or "")
     found = set()
+    if _GRADE_RARE_TROPHY.search(t):
+        found.add("rare")
+        t = _GRADE_RARE_TROPHY.sub(" ", t)
     if _GRADE_SUPER.search(t):
         found.add("super_trophy")
         t = _GRADE_SUPER.sub(" ", t)
@@ -119,8 +125,9 @@ _STRIP_EDGE = re.compile(r"^[\s•·*\-•_~`'\"“”‘’\[\](){}<>]+|[\s•�
 _MEASURE_RE = re.compile(r"\d+(?:[.,]\d+)?\s*(?:kg|кг|g|г|cm|см|m|м)\b(?!\s*/)", re.I)
 # 조과 창의 색깔 배지·라벨 문구 — 어종 이름이 아니다
 _BADGE_RE = re.compile(
-    r"(가치\s*[있잇]음|가치있음|희귀\s*어종|희귀어종|신기록|새\s*기록|슈퍼\s*트로피|슈퍼트로피|트로피|최고\s*기록|"
-    r"super\s*trophy|personal\s*best|new\s*record|trophy|record|보관하기|풀어주기|보관|풀어)",
+    r"(가치\s*[있잇]음|가치있음|매우\s*희귀\s*어종|희귀\s*어종|희귀어종|희귀|레어\s*트로피|레어트로피|레어|"
+    r"신기록|새\s*기록|슈퍼\s*트로피|슈퍼트로피|트로피|최고\s*기록|"
+    r"super\s*trophy|rare\s*trophy|personal\s*best|new\s*record|trophy|record|보관하기|풀어주기|보관|풀어)",
     re.I,
 )
 
